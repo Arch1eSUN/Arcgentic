@@ -1,20 +1,19 @@
 ---
 name: arcgentic
-description: Use when the user mentions Arcgentic, or wants substantial AI-written code taken through a gated plan → development → self-audit → external audit workflow with role handoffs and evidence before it counts as done. Explains what Arcgentic is, when it fits, and how to install the full plugin for Codex or Claude Code.
+description: Use when the user mentions Arcgentic, or wants to split a plan between Codex and Claude sessions, hand part of the work to the other app, or run several coding sessions in parallel and merge only what was checked. Explains what Arcgentic is, when it fits, and how to install it on macOS.
 license: MIT
 ---
 
 # Arcgentic
 
-Arcgentic is a harness-engineering layer for Codex and Claude Code. It wraps the
-coding agent in roles, handoffs, audits, stop states, and pass/fix gates, so a
-round of work only closes when there is evidence: a plan, a developer
-self-audit, optional user testing, and an independent external audit.
+Arcgentic lets one session lead. The session where the plan was made splits the work into tickets and
+hands each one to a visible session in the ChatGPT or Claude desktop app. A program commits every
+result and runs the project's checks on that commit. The lead reads the diff, then accepts it or sends
+it back, and accepted work is merged one ticket at a time.
 
-This skill is the **entry point** listed on Agensi. The workflow itself lives in
-the open-source Arcgentic plugin (MIT), which ships its own skills, agents,
-hooks, and a Python CLI. This skill does not contain that code. It tells you
-when Arcgentic fits and how to install the real thing.
+This skill is the **entry point** listed on Agensi. The program and the skills that do the work are in
+the open-source project (MIT). This skill does not contain them. It tells you when Arcgentic fits and
+how to install it.
 
 - Source of truth: https://github.com/Arch1eSUN/Arcgentic
 - PyPI: https://pypi.org/project/arcgentic/
@@ -24,91 +23,63 @@ when Arcgentic fits and how to install the real thing.
 
 Good fit:
 
-- real engineering work run through Codex or Claude Code, across multiple rounds;
-- complex repos, refactors, and agent products;
-- work where you must show that AI-written code was planned, tested, and audited
-  before it was accepted;
-- sessions where a future reader needs to understand what happened and why.
+- a plan that is too big for one session, with parts that can be built separately;
+- work where one part should go to Codex and another to Claude;
+- changes where a mistake is expensive and the other vendor's model should review the diff;
+- projects with tests or lint that every result has to pass.
 
-Not a good fit: one-line commands, tiny edits, quick experiments, or exploratory
-questions with no development goal. Arcgentic is intentionally heavier than
-normal prompting.
+Not a good fit: a change the current session can finish in a few minutes. Every new session reads
+itself in first, which costs tens of thousands of tokens.
 
 ## What to do when this skill triggers
 
-1. Check whether the Arcgentic plugin is already installed in this agent. In
-   Claude Code, look for the `arcgentic` plugin and its skills such as
-   `using-arcgentic`. In Codex, look for the `arcgentic` skill from the plugin.
-2. If it is installed, hand off to the plugin's own entry skill and follow it.
-   Do not improvise the workflow from this summary.
-3. If it is not installed, explain what Arcgentic does, show the install steps
-   below for the user's agent, and let the user run them. Do not install
-   anything without the user's go-ahead.
+1. Look for the `arcgentic` plugin. Its skills are `lead`, `work`, `review` and `wrap-up`. If it is
+   installed, use its `lead` skill and stop reading here.
+2. Otherwise explain what Arcgentic does and show the steps below. Let the user run them. Do not
+   install anything without the user's go-ahead.
 
 ## Install
 
-### Claude Code
+It needs macOS, a Git repository, and the ChatGPT desktop app with Codex, the Claude desktop app, or
+both.
 
-```text
-/plugin marketplace add Arch1eSUN/Arcgentic
-/plugin install arcgentic@arc-studio
-```
-
-Then, inside your project:
-
-```text
-Use Arcgentic to build this idea: <your idea>
-```
-
-### Codex
-
-```bash
-npm install -g arcgentic
-arcgentic install-codex-local
-```
-
-Then start in a saved project workspace and ask:
-
-```text
-Use Arcgentic to build this idea: <your idea>
-```
-
-### Command-line helper only
+The program, with one of these:
 
 ```bash
 pipx install arcgentic
-arcgentic --help
 ```
-
-### Optional MCP status panel
-
-Arcgentic also ships an optional MCP server that renders the current round's
-status, role dispatch progress, and audit verdict as an inline panel:
 
 ```bash
-claude mcp add --transport stdio arcgentic -- uvx --python 3.13 --from 'arcgentic[mcp]' arcgentic mcp-serve
+npm install -g arcgentic
 ```
 
-Requires Python 3.13 or newer.
+`arcgentic --version` has to print 3.x.
 
-## Supported agents
+The skills in Claude Code:
 
-Arcgentic's full workflow is built for **Codex** and **Claude Code**. In other
-agents, this skill can still explain Arcgentic and the command-line helper works
-anywhere Python 3.13 is available, but the role dispatch and session
-orchestration are not supported there.
+```bash
+claude plugin marketplace add Arch1eSUN/Arcgentic
+```
 
-## How a round works
+```bash
+claude plugin install arcgentic@arc-studio
+```
 
-1. **Planner** turns the idea into a scoped handoff.
-2. **Developer** implements it and writes a self-audit.
-3. **Test** (optional) runs a realistic user test.
-4. **Auditor** reviews independently and returns PASS or a fix list.
-5. The round closes only on PASS with evidence; otherwise it loops back.
+The skills in Codex:
 
-Arcgentic recommends a session mode before the first round: a faster
-single-session mode with named subagents, or a slower multi-session mode with
-fixed role threads and stronger audit isolation.
+```bash
+codex plugin marketplace add Arch1eSUN/Arcgentic
+```
+
+```bash
+codex plugin add arcgentic@arc-studio
+```
+
+Then, in a new session in the project:
+
+```text
+Lead this with Arcgentic: split the work into tickets and hand them out.
+```
 
 ## License
 

@@ -1,52 +1,46 @@
 # Arcgentic Privacy Policy
 
-Effective date: 2026-06-04
+Effective date: 2026-12-24, for Arcgentic 3.x
 
-Arcgentic is a local developer workflow plugin and Python CLI for rigorous AI-assisted development rounds.
+Arcgentic is a program that runs on your Mac, and a set of skills for Codex and Claude Code.
 
 ## Data collection
 
-Arcgentic does not collect, transmit, sell, or share personal data.
+Arcgentic does not collect, transmit, sell, or share personal data. The program opens no network
+connection of its own. It has no telemetry, analytics or advertising, and calls no AI service.
 
-The core plugin and CLI do not call external analytics services, hosted AI APIs, telemetry endpoints, advertising networks, or tracking services.
+## What it hands to the apps
 
-## Local workflow artifacts
+When you or a lead session sends a ticket, Arcgentic passes a message to the ChatGPT or Claude
+desktop app on your Mac. The message names the ticket file. The session then reads that file and your
+project, and its content goes to OpenAI or Anthropic under the terms and privacy settings of that app,
+as with any session you start yourself. A review ticket contains the diff under review.
 
-Arcgentic may create or update repo-local workflow artifacts when a user or coding agent runs its skills, scripts, or CLI commands. These artifacts can include:
+## What it reads
 
-- `.agentic-rounds/state.yaml`
-- planning handoff documents
-- self-audit and external-audit documents
-- reference indexes
-- lesson and mandate files
-- command output captured by the active coding session
+- your repository, through Git, and the ticket files and `arcgentic.toml` in it;
+- the session records of the ChatGPT and Claude apps, in `~/.codex` and `~/.claude`. It follows the
+  sessions that work on its tickets. To find a session you started by hand it searches the records that
+  changed since the ticket was sent for that ticket's reference. It stores nothing from other sessions.
 
-These files stay in the user's local repository unless the user chooses to commit, push, share, or publish them.
+It does not read keychains, password managers, browser profiles or sign-in tokens.
 
-## Credentials and secrets
+## What it writes
 
-Arcgentic does not read credential stores, keychains, password managers, browser profiles, OAuth tokens, API keys, `.env` files, or other secrets as part of its core workflow.
+- in `~/Library/Application Support/Arcgentic`: a database of tickets and their state, including what
+  you typed into a ticket's session, copies of ticket files, reviews and the output of gates;
+- in `~/.arcgentic/worktrees`: one Git worktree for each ticket until it is cleaned up;
+- in your repository: ticket files, and the branches and commits of tickets;
+- in a Codex `config.toml`: one section, only when you run `arcgentic mcp install`.
 
-Users should not place secrets in Arcgentic handoffs, audit documents, state files, or lessons.
+Gates are commands from your project. What they print, including secrets, ends up in the log of that
+gate. To delete everything Arcgentic keeps, delete the first two folders.
 
-## External services
+## Background activity
 
-Arcgentic does not require external service credentials for core use.
-
-It does not make paid API calls to OpenAI, Anthropic, Google, Cohere, embedding providers, rerankers, vector stores, or similar AI services. Any LLM reasoning happens in the user's active coding-agent session, under that product's own terms and privacy controls.
-
-## Background processing
-
-Arcgentic does not run background daemons, scheduled jobs, telemetry collectors, or automatic cloud synchronization.
-
-Commands run foreground and on demand.
-
-## Repository and package distribution
-
-Arcgentic is distributed through public developer surfaces such as GitHub, PyPI, Claude Code plugin manifests, Codex plugin manifests, and OpenClaw manifests. Installing Arcgentic from those services is subject to the privacy policies and terms of the relevant service.
+Arcgentic installs no service and starts nothing at login. It runs while a command, a wait you or a
+session started, or a Codex session that uses its tools is running.
 
 ## Contact
 
-For privacy questions or removal requests related to Arcgentic, open an issue at:
-
-https://github.com/Arch1eSUN/Arcgentic/issues
+For privacy questions, open an issue at https://github.com/Arch1eSUN/Arcgentic/issues

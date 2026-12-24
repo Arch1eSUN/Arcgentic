@@ -3,6 +3,9 @@
 Copy for the free Agensi listing. Upload artifact:
 `packaging/agensi/dist/arcgentic-agensi.zip` (SKILL.md + LICENSE at the root).
 
+The text here and in `arcgentic/SKILL.md` describes 3.0. Upload it when 3.0.0 is out, not during the
+beta: until then the published listing describes 2.x, which is what a plain install gives.
+
 Rebuild the zip after editing `arcgentic/SKILL.md`:
 
 ```bash
@@ -11,7 +14,7 @@ cd packaging/agensi && rm -rf dist && mkdir dist && cp ../../LICENSE arcgentic/ 
 
 ## Title
 
-Arcgentic: plan, build, and audit gates for coding agents
+Arcgentic: split work between Codex and Claude sessions
 
 ## Price
 
@@ -19,23 +22,23 @@ Free
 
 ## Short description
 
-Gated plan → development → self-audit → external audit workflow for Codex and Claude Code, so AI-written code only counts as done with evidence.
+One lead session splits the work into tickets, hands them to visible Codex and Claude sessions, and merges only what passed your checks and its own reading.
 
 ## Long description
 
-Arcgentic is an open-source (MIT) harness-engineering layer for Codex and Claude Code. AI coding sessions drift: scope changes silently, context gets lost, tests get skipped, and "done" often means "the assistant said it is done." Arcgentic wraps the agent in roles, handoffs, audits, and pass/fix gates so a round of work only closes when there is evidence.
+Arcgentic is an open-source (MIT) program and plugin for macOS. When a plan is too big for one session, the session you planned in becomes the lead. It writes tickets, and each ticket opens as a normal session in the ChatGPT or Claude desktop app, where you can watch it, type into it or stop it.
 
-How a round works:
+How a ticket goes:
 
-1. Planner turns the idea into a scoped handoff.
-2. Developer implements it and writes a self-audit.
-3. Test (optional) runs a realistic user test.
-4. Auditor reviews independently and returns PASS or a fix list.
-5. The round closes only on PASS; otherwise it loops back.
+1. The lead writes what to do, what not to do, which files may change and how it is checked.
+2. A Codex or Claude session does the work in its own Git worktree.
+3. Arcgentic commits the result and runs your project's gates on that commit.
+4. The lead reads the diff, then accepts it or sends it back with reasons.
+5. Accepted tickets are merged one at a time. Nothing is pushed.
 
-This listing is the entry skill. It explains when Arcgentic fits and how to install the full plugin, which ships its own skills, agents, hooks, a Python CLI, and an optional MCP status panel. The full workflow runs in Codex and Claude Code.
+This listing is the entry skill. It explains when Arcgentic fits and how to install the program and the plugin.
 
-Best for heavy Codex / Claude Code users, agent builders, and AI-native teams doing multi-round engineering work. Not meant for one-line edits or quick experiments.
+Best for people who use Codex and Claude side by side on real projects. Not meant for changes you can finish in a few minutes.
 
 - GitHub: https://github.com/Arch1eSUN/Arcgentic
 - PyPI: https://pypi.org/project/arcgentic/
@@ -49,7 +52,7 @@ claude-code, codex, code-review, software-audit, workflow, ai-coding-agents, dev
 
 Claude Code, Codex
 
-## Submitted listing (2026-10-02)
+## Submitted listing (2026-10-02, describes 2.x)
 
 Submitted for review on 2026-10-02 as a free listing. Agensi auto-generates most of the
 listing from the zip (block description, demo session, tags, permissions, FAQ). These
