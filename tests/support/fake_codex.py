@@ -121,6 +121,12 @@ def wake(thread):
         done = subprocess.run(["/bin/sh", str(worker)], cwd=(roots or [t["cwd"]])[0],
                               env={**os.environ, "MESSAGE": text, "TITLE": t.get("name", "")},
                               capture_output=True, text=True)
+        said = HOME / "user-says"
+        if said.exists():
+            event(thread, {"type": "item_completed", "item": {
+                "type": "UserMessage", "client_id": "typed in the app",
+                "content": [{"type": "text", "text": said.read_text()}]}})
+            said.unlink()
         if done.returncode == 9:
             event(thread, {"type": "turn_aborted", "reason": "interrupted"})
         else:

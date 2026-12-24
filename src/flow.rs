@@ -20,6 +20,8 @@ use crate::{gate, git, globs, lock};
 const START_LIMIT: Duration = Duration::from_secs(30);
 /// Opening the app from scratch takes longer than waking a running one.
 const COLD_START_LIMIT: Duration = Duration::from_secs(120);
+/// Event kind for what the user typed into a session.
+const INTERJECTION: &str = "the user said";
 /// After this many rejections the lead has to talk to the user.
 const MAX_REJECTS: i64 = 2;
 
@@ -614,18 +616,23 @@ impl Flow {
                 self.store.save(&mut row)?;
             }
         }
-        let round = match &row.session {
-            None => Round::new(&row.reference, row.id()),
-            Some(s) => match row.spec.to {
-                Client::Codex => self.codex.round(s, &row.reference, row.id())?,
-                Client::Claude => self.claude.round(s, &row.reference, row.id(), true)?,
-            },
-        };
+        let round = self.read_round(&row)?;
         Ok(Live {
             phase: Some(round.phase(now_ms())),
             round: Some(round),
             row,
         })
+    }
+
+    /// The current round as the app recorded it.
+    fn read_round(&self, row: &Row) -> Result<Round> {
+        match &row.session {
+            None => Ok(Round::new(&row.reference, row.id())),
+            Some(s) => match row.spec.to {
+                Client::Codex => self.codex.round(s, &row.reference, row.id()),
+                Client::Claude => self.claude.round(s, &row.reference, row.id(), true),
+            },
+        }
     }
 
     pub fn live(&self, id: &str) -> Result<Live> {
@@ -843,7 +850,7 @@ impl Flow {
         let (mut row, round) = (live.row, live.round);
         let mut said = String::new();
         if let Some(round) = &round {
-            for words in &round.interjections {
+            for words in self.interjections(&row, round)? {
                 let _ = writeln!(said, "The user told the session: {words}");
             }
             if let Some(model) = &round.model {
@@ -891,6 +898,20 @@ impl Flow {
         let passed = self.run_gates(&row)?;
         said.push_str(&self.delivery_report(&row, passed)?);
         Ok(said)
+    }
+
+    /// What the user typed into the session since the last delivery.
+    fn interjections(&self, row: &Row, round: &Round) -> Result<Vec<String>> {
+        let mut words = Vec::new();
+        for (_, kind, body) in self.store.events(row)? {
+            match kind.as_str() {
+                "delivered" => words.clear(),
+                INTERJECTION => words.push(body),
+                _ => {}
+            }
+        }
+        words.extend(round.interjections.iter().cloned());
+        Ok(words)
     }
 
     /// Turn what is in the worktree into one commit on the ticket's branch.
@@ -1189,6 +1210,10 @@ impl Flow {
     }
 
     fn another_round(&self, mut row: Row, note: &Note) -> Result<String> {
+        // The next round starts a new count, and the lead still has to see these.
+        for words in self.read_round(&row)?.interjections {
+            self.store.event(&row, INTERJECTION, &words)?;
+        }
         row.round += 1;
         self.send_round(&mut row, note, false)
     }

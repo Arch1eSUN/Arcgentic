@@ -303,6 +303,7 @@ fn a_stopped_or_stuck_session_is_blocked_not_finished() {
     let b = Bench::new();
     b.codex_ticket("T-1", "src/**");
     b.worker("exit 9");
+    std::fs::write(b.home.join("codex/user-says"), "use tabs").unwrap();
     b.run(&["dispatch", "T-1"]).ok();
     let said = b.run(&["wait", "T-1"]);
     assert_eq!(said.code, 3);
@@ -315,6 +316,11 @@ fn a_stopped_or_stuck_session_is_blocked_not_finished() {
     b.worker("echo x > src/b.txt");
     b.run(&["send", "T-1", "--text", "go on"]).ok();
     assert_eq!(b.run(&["wait", "T-1"]).code, 0);
+    let said = b.run(&["collect", "T-1"]).ok();
+    assert!(
+        said.contains("The user told the session: use tabs"),
+        "{said}"
+    );
 }
 
 #[test]
