@@ -215,6 +215,15 @@ impl Flow {
     }
 
     pub fn new_ticket(&self, title: &str, to: Client) -> Result<PathBuf> {
+        Ok(self.write_ticket(title, to, &ticket::Body::default())?.1)
+    }
+
+    pub fn write_ticket(
+        &self,
+        title: &str,
+        to: Client,
+        body: &ticket::Body,
+    ) -> Result<(String, PathBuf)> {
         self.lead_only()?;
         let _project = self.project_lock()?;
         let config = Config::in_folder(&self.top)?;
@@ -231,8 +240,8 @@ impl Flow {
         let dash = if words.is_empty() { "" } else { "-" };
         let file = dir.join(format!("{id}{dash}{words}.md"));
         std::fs::create_dir_all(&dir)?;
-        std::fs::write(&file, ticket::draft(&id, title, to, &base, &config))?;
-        Ok(file)
+        std::fs::write(&file, ticket::draft(&id, title, to, &base, &config, body))?;
+        Ok((id, file))
     }
 
     // ---------------------------------------------------------------- dispatch
@@ -817,6 +826,13 @@ impl Flow {
             s.push('\n');
         }
         Ok(s.trim_end().to_string())
+    }
+
+    /// Reasons for rejecting that came up in more than one ticket.
+    pub fn lesson(&self) -> Result<String> {
+        Ok(crate::lesson::report(
+            &self.store.rejections(&self.project())?,
+        ))
     }
 
     pub fn merge_plan(&self) -> Result<String> {

@@ -9,9 +9,12 @@ mod flow;
 mod gate;
 mod git;
 mod globs;
+mod lesson;
 mod lock;
 mod mcp;
+mod migrate;
 mod order;
+mod refs;
 mod round;
 mod store;
 mod surface;
@@ -111,6 +114,17 @@ enum Cmd {
     /// The same commands as tools, for a Codex session that leads
     #[command(subcommand)]
     Mcp(McpCmd),
+    /// Reasons for rejecting work that came up in more than one ticket
+    Lesson,
+    /// Index of the reference repositories this project studies
+    #[command(subcommand)]
+    TrackRefs(refs::RefsCmd),
+    /// Turn an unfinished arcgentic 2.x round into a ticket draft
+    Migrate {
+        /// The app that does the work, when the 2.x state does not say
+        #[arg(long)]
+        to: Option<Client>,
+    },
     /// In a Claude session: wait to be handed a ticket, then print it
     Next {
         #[arg(long)]
@@ -126,6 +140,9 @@ enum Cmd {
         #[arg(long, requires = "live", default_value = "low")]
         effort: String,
     },
+    /// What 2.x called `mcp serve`; existing client setups still use it
+    #[command(hide = true)]
+    McpServe,
     #[command(hide = true)]
     Notify { id: String, reference: String },
 }
@@ -169,7 +186,8 @@ enum ProjectCmd {
 #[derive(Args)]
 #[group(required = true, multiple = false)]
 struct Text {
-    #[arg(long)]
+    // A reason often starts with a list item.
+    #[arg(long, allow_hyphen_values = true)]
     text: Option<String>,
     #[arg(long, value_name = "PATH")]
     file: Option<PathBuf>,
@@ -251,8 +269,26 @@ fn open_flow(dir: &Path, caller: Caller) -> Result<Flow> {
     })
 }
 
+/// "1 ticket", "2 tickets"
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+fn parse_args() -> Cli {
+    Cli::try_parse().unwrap_or_else(|e| {
+        let command = std::env::args().nth(1).unwrap_or_default();
+        if e.kind() == clap::error::ErrorKind::InvalidSubcommand
+            && let Some(instead) = migrate::instead(&command)
+        {
+            eprintln!("arcgentic: `{command}` was part of 2.x; {instead}");
+            std::process::exit(2);
+        }
+        e.exit()
+    })
+}
+
 fn main() -> ExitCode {
-    match run(Cli::parse().command) {
+    match run(parse_args().command) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("arcgentic: {e:#}");
@@ -266,8 +302,12 @@ fn run(command: Cmd) -> Result<ExitCode> {
     if let Cmd::Lock { name, command } = command {
         return with_lock(&name, &command);
     }
-    if let Cmd::Mcp(McpCmd::Serve) = command {
+    if let Cmd::Mcp(McpCmd::Serve) | Cmd::McpServe = command {
         mcp::serve()?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Cmd::TrackRefs(command) = command {
+        println!("{}", refs::run(command)?);
         return Ok(ExitCode::SUCCESS);
     }
     let dir = std::env::current_dir()?;
@@ -336,6 +376,8 @@ fn run(command: Cmd) -> Result<ExitCode> {
                 p.root.display()
             )
         }
+        Cmd::Lesson => flow.lesson()?,
+        Cmd::Migrate { to } => migrate::run(&flow, to)?,
         Cmd::Next { ticket } => flow.next(ticket.as_deref())?,
         Cmd::Notify { id, reference } => {
             flow.notify(&id, &reference)?;
@@ -356,7 +398,11 @@ fn run(command: Cmd) -> Result<ExitCode> {
             }
             return Ok(ExitCode::from(u8::from(findings.iter().any(|f| !f.ok))));
         }
-        Cmd::Surface | Cmd::Lock { .. } | Cmd::Mcp(McpCmd::Serve) => unreachable!("handled above"),
+        Cmd::Surface
+        | Cmd::Lock { .. }
+        | Cmd::TrackRefs(_)
+        | Cmd::McpServe
+        | Cmd::Mcp(McpCmd::Serve) => unreachable!("handled above"),
     };
     println!("{said}");
     Ok(ExitCode::SUCCESS)

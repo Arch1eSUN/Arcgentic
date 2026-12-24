@@ -363,8 +363,24 @@ pub fn next_id(dir: &Path, known: &[String]) -> Result<String> {
     Ok(format!("{name}-{:0width$}", number + 1))
 }
 
+/// Text for a draft's sections. `Do not` is always the lead's to write.
+#[derive(Default)]
+pub struct Body {
+    pub background: String,
+    pub read_first: String,
+    pub to_do: String,
+    pub acceptance: String,
+}
+
 /// A ticket to fill in. What the lead has to decide stays empty, so `check` asks for it.
-pub fn draft(id: &str, title: &str, to: Client, base: &str, config: &Config) -> String {
+pub fn draft(
+    id: &str,
+    title: &str,
+    to: Client,
+    base: &str,
+    config: &Config,
+    body: &Body,
+) -> String {
     let gates: Vec<&str> = config.gates.keys().map(String::as_str).collect();
     let model = match to {
         Client::Codex => "model:\neffort:\n",
@@ -372,9 +388,17 @@ pub fn draft(id: &str, title: &str, to: Client, base: &str, config: &Config) -> 
         Client::Claude => "",
     };
     let zh = config.lang == "zh";
+    let texts = [
+        &body.background,
+        &body.read_first,
+        &body.to_do,
+        "",
+        &body.acceptance,
+    ];
     let sections: String = SECTIONS
         .iter()
-        .map(|(en, name)| format!("\n## {}\n", if zh { name } else { en }))
+        .zip(texts)
+        .map(|((en, name), text)| format!("\n## {}\n{text}", if zh { name } else { en }))
         .collect();
     format!(
         "---\nid: {id}\ntitle: {}\nkind: build\nto: {}\n{model}base: {base}\npaths: []\n\
@@ -611,7 +635,14 @@ nothing else
         assert_eq!(next_id(dir.path(), &["T-9".into()]).unwrap(), "T-013");
         let mut c = config();
         c.lang = "zh".into();
-        let text = draft("T-013", "按月: \"导出\"", Client::Codex, "main", &c);
+        let text = draft(
+            "T-013",
+            "按月: \"导出\"",
+            Client::Codex,
+            "main",
+            &c,
+            &Body::default(),
+        );
         let t = Ticket::parse(&text).unwrap();
         assert_eq!(t.spec.title, "按月: \"导出\"");
         let missing = problems(&t, &c, &[]).join("\n");

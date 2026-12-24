@@ -170,6 +170,18 @@ impl Tools {
         run(meta, p.folder, |f| crate::surface::report(&f.top)).await
     }
 
+    #[tool(
+        description = "Reasons for rejecting work that came up in more than one ticket",
+        annotations(read_only_hint = true)
+    )]
+    async fn lesson(
+        &self,
+        meta: RequestMetaObject,
+        Parameters(p): Parameters<Repo>,
+    ) -> CallToolResult {
+        run(meta, p.folder, Flow::lesson).await
+    }
+
     #[tool(description = "Create a ticket file to fill in; returns its path")]
     async fn new_ticket(
         &self,

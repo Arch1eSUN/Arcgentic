@@ -367,6 +367,15 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Ticket and reason of every rejection in the project, oldest first.
+    pub fn rejections(&self, project: &str) -> Result<Vec<(String, String)>> {
+        let mut q = self.conn.prepare(
+            "SELECT ticket, body FROM events WHERE project = ?1 AND kind = 'rejected' ORDER BY id",
+        )?;
+        let rows = q.query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn gate_ran(&self, row: &Row, commit: &str, run: &GateRun) -> Result<()> {
         self.conn.execute(
             "INSERT INTO gate_runs (project, ticket, commit_sha, gate, exit_code, ms, log, at, waited_ms)
