@@ -29,7 +29,7 @@ fn a_ticket_goes_all_the_way_to_the_base_branch() {
     assert!(b.run(&["wait", "T-1"]).ok().contains("collect T-1"));
     b.run(&["accept", "T-1"]).fails("not delivered");
     let said = b.run(&["collect", "T-1"]).ok();
-    assert!(said.contains("gate test: exit 0"), "{said}");
+    assert!(said.contains("gate test: exit 0 in "), "{said}");
     b.run(&["merge", "T-1"]).fails("not accepted");
     b.run(&["accept", "T-1"]).ok();
     b.run(&["merge", "T-1"]).ok();
@@ -41,6 +41,8 @@ fn a_ticket_goes_all_the_way_to_the_base_branch() {
     assert_eq!(b.git(&["log", "--format=%s", "-2"]), "Change T-1\nstart");
     assert!(b.git(&["log", "-1", "--format=%b"]).contains("Ticket: T-1"));
     assert_eq!(b.gate_runs(), 1, "the base did not move, so once is enough");
+    let said = b.run(&["gate", "test"]).ok();
+    assert!(said.contains("gate test: exit 0 ("), "{said}");
     assert_eq!(b.git(&["worktree", "list"]).lines().count(), 1);
     b.run(&["dispatch", "T-1"]).fails("already dispatched");
 }
