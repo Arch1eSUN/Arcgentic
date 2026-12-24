@@ -12,6 +12,7 @@ mod globs;
 mod lock;
 mod round;
 mod store;
+mod surface;
 mod ticket;
 
 use std::path::{Path, PathBuf};
@@ -90,6 +91,8 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
+    /// List configured gates, baselines, active Git hooks and CI files
+    Surface,
     /// Run one configured gate here, taking its lock
     Gate { name: String },
     /// Run a command while holding a machine-wide lock
@@ -246,7 +249,12 @@ fn run(command: Cmd) -> Result<ExitCode> {
     if let Cmd::Lock { name, command } = command {
         return with_lock(&name, &command);
     }
-    let flow = open_flow(&std::env::current_dir()?, caller())?;
+    let dir = std::env::current_dir()?;
+    if let Cmd::Surface = command {
+        println!("{}", surface::report(&git::toplevel(&dir)?)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let flow = open_flow(&dir, caller())?;
     let said = match command {
         Cmd::Ticket(TicketCmd::New { title, to }) => {
             flow.new_ticket(&title, to)?.display().to_string()
@@ -323,7 +331,7 @@ fn run(command: Cmd) -> Result<ExitCode> {
             }
             return Ok(ExitCode::from(u8::from(findings.iter().any(|f| !f.ok))));
         }
-        Cmd::Lock { .. } => unreachable!("handled above"),
+        Cmd::Surface | Cmd::Lock { .. } => unreachable!("handled above"),
     };
     println!("{said}");
     Ok(ExitCode::SUCCESS)
