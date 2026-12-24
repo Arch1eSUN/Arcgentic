@@ -378,6 +378,38 @@ fn when_the_base_moved_the_gates_run_again_on_the_new_commit() {
 }
 
 #[test]
+fn gates_of_two_tickets_overlap_unless_they_share_a_lock() {
+    for (lock, order) in [
+        ("", ["start", "start", "end", "end"]),
+        ("lock = 'machine'", ["start", "end", "start", "end"]),
+    ] {
+        let b = Bench::new();
+        b.write(
+            "arcgentic.toml",
+            &format!(
+                "[gates.test]\nrun = 'echo start >> \"$GATE_LOG\"; sleep 1; echo end >> \"$GATE_LOG\"'\n{lock}\n"
+            ),
+        );
+        b.commit("slow gate");
+        b.codex_ticket("T-1", "src/one/**");
+        b.codex_ticket("T-2", "src/two/**");
+        b.worker("mkdir -p src/one src/two; echo x > src/$(echo \"$TITLE\" | grep -q T-1 && echo one || echo two)/f");
+        b.run(&["dispatch", "T-1"]).ok();
+        b.run(&["dispatch", "T-2"]).ok();
+        let both = ["T-1", "T-2"].map(|id| {
+            let mut c = b.command(None);
+            c.args(["collect", id]);
+            std::thread::spawn(move || Said::from(c.output().unwrap()))
+        });
+        for t in both {
+            t.join().unwrap().ok();
+        }
+        let log = std::fs::read_to_string(b.home.join("gate.log")).unwrap();
+        assert_eq!(log.lines().collect::<Vec<_>>(), order, "{lock}");
+    }
+}
+
+#[test]
 fn a_conflict_goes_back_to_the_session_that_knows_the_code() {
     let b = Bench::new();
     b.codex_ticket("T-1", "src/**");

@@ -135,11 +135,24 @@ impl Flow {
         self.data.join("locks")
     }
 
-    /// One command at a time may change this project's tickets.
-    fn project_lock(&self) -> Result<lock::Lock> {
-        lock::acquire(&self.locks(), &format!("project-{}", self.key()), |who| {
+    fn lock(&self, what: &str) -> Result<lock::Lock> {
+        lock::acquire(&self.locks(), &format!("{}-{what}", self.key()), |who| {
             eprintln!("waiting for another arcgentic command: {who}");
         })
+    }
+
+    /// Held while something is decided by looking at all tickets.
+    fn project_lock(&self) -> Result<lock::Lock> {
+        self.lock("project")
+    }
+
+    /// Held while one ticket changes. Tickets do not wait for each other, so their
+    /// gates can run side by side; taken after the project or merge lock, never before.
+    fn ticket_lock(&self, id: &str) -> Result<lock::Lock> {
+        if !ticket::valid_id(id) {
+            bail!("`{id}` is not a ticket id");
+        }
+        self.lock(id)
     }
 
     /// Workers may not dispatch, judge or merge, or two sessions could hand work
@@ -184,7 +197,7 @@ impl Flow {
     /// Write a ticket for the lead to fill in, and return where it is.
     pub fn new_ticket(&self, title: &str, to: Client) -> Result<PathBuf> {
         self.lead_only()?;
-        let _lock = self.project_lock()?;
+        let _project = self.project_lock()?;
         let config = Config::in_folder(&self.top)?;
         let dir = self.top.join(&config.tickets_dir);
         let known: Vec<String> = self
@@ -207,7 +220,8 @@ impl Flow {
 
     pub fn dispatch(&self, id: &str, by_hand: bool) -> Result<String> {
         self.lead_only()?;
-        let _lock = self.project_lock()?;
+        let _project = self.project_lock()?;
+        let _ticket = self.ticket_lock(id)?;
         let (t, config, problems) = self.check(id)?;
         if !problems.is_empty() {
             bail!("{id} is not ready:\n- {}", problems.join("\n- "));
@@ -820,7 +834,7 @@ impl Flow {
 
     pub fn collect(&self, id: &str) -> Result<String> {
         self.lead_only()?;
-        let _lock = self.project_lock()?;
+        let _ticket = self.ticket_lock(id)?;
         let live = self.live(id)?;
         let again = live.row.state == State::Delivered;
         if !again && live.phase != Some(Phase::Done) {
@@ -1049,7 +1063,7 @@ impl Flow {
 
     pub fn accept(&self, id: &str, allow_baseline: bool) -> Result<String> {
         self.lead_only()?;
-        let _lock = self.project_lock()?;
+        let _ticket = self.ticket_lock(id)?;
         let mut row = self.store.get(&self.project(), id)?;
         if row.state != State::Delivered {
             bail!("{id} is {}, not delivered", row.state.as_str());
@@ -1102,7 +1116,7 @@ impl Flow {
     /// Turn a delivery down; the same session gets the reason and goes on.
     pub fn reject(&self, id: &str, why: &str, force: bool) -> Result<String> {
         self.lead_only()?;
-        let _lock = self.project_lock()?;
+        let _ticket = self.ticket_lock(id)?;
         let mut row = self.store.get(&self.project(), id)?;
         if !matches!(row.state, State::Delivered | State::Accepted) {
             bail!(
@@ -1125,7 +1139,7 @@ impl Flow {
     /// Answer a blocked worker.
     pub fn send(&self, id: &str, text: &str) -> Result<String> {
         self.lead_only()?;
-        let _lock = self.project_lock()?;
+        let _ticket = self.ticket_lock(id)?;
         let live = self.live(id)?;
         if live.is_working() || !matches!(live.row.state, State::Running | State::Blocked) {
             bail!(
@@ -1140,7 +1154,8 @@ impl Flow {
     /// The ticket file changed: freeze the new version and tell the same session.
     pub fn revise(&self, id: &str) -> Result<String> {
         self.lead_only()?;
-        let _lock = self.project_lock()?;
+        let _project = self.project_lock()?;
+        let _ticket = self.ticket_lock(id)?;
         let (t, _, problems) = self.check(id)?;
         if !problems.is_empty() {
             bail!("{id} is not ready:\n- {}", problems.join("\n- "));
@@ -1180,7 +1195,7 @@ impl Flow {
 
     pub fn cancel(&self, id: &str) -> Result<String> {
         self.lead_only()?;
-        let _lock = self.project_lock()?;
+        let _ticket = self.ticket_lock(id)?;
         let live = self.live(id)?;
         let mut row = live.row.clone();
         if row.state.is_over() {
@@ -1210,7 +1225,9 @@ impl Flow {
     /// the commit changes, so its gates run again before anything is merged.
     pub fn merge(&self, id: &str) -> Result<String> {
         self.lead_only()?;
-        let _lock = self.project_lock()?;
+        // The next merge has to see this one.
+        let _merge = self.lock("merge")?;
+        let _ticket = self.ticket_lock(id)?;
         let mut row = self.store.get(&self.project(), id)?;
         if row.state != State::Accepted {
             bail!("{id} is {}, not accepted", row.state.as_str());
@@ -1345,7 +1362,7 @@ impl Flow {
     /// unless told to.
     pub fn clean(&self, id: &str, force: bool) -> Result<String> {
         self.lead_only()?;
-        let _lock = self.project_lock()?;
+        let _ticket = self.ticket_lock(id)?;
         let mut row = self.store.get(&self.project(), id)?;
         if !row.state.is_over() {
             bail!("{id} is {}; cancel or merge it first", row.state.as_str());
