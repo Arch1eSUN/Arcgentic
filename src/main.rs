@@ -177,17 +177,13 @@ struct Text {
 
 impl Text {
     fn read(self) -> Result<String> {
-        let text = match (self.text, self.file) {
-            (Some(t), _) => t,
+        match (self.text, self.file) {
+            (Some(t), _) => Ok(t),
             (None, Some(f)) => {
-                std::fs::read_to_string(&f).with_context(|| format!("read {}", f.display()))?
+                std::fs::read_to_string(&f).with_context(|| format!("read {}", f.display()))
             }
-            (None, None) => String::new(),
-        };
-        if text.trim().is_empty() {
-            bail!("the text is empty");
+            (None, None) => Ok(String::new()),
         }
-        Ok(text)
     }
 }
 

@@ -395,17 +395,21 @@ fn the_other_vendor_reviews_the_diff_without_the_builders_story() {
     let reference = link.split("ref%20").nth(1).unwrap()[..32].to_string();
     let folder = b.home.join("claude/projects/-app");
     std::fs::create_dir_all(&folder).unwrap();
+    let record = folder.join("0b7e2f8c-0000-4000-8000-000000000001.jsonl");
+    let told = json!({"type": "user", "message": {"content": format!("do (ref {reference})")}});
+    std::fs::write(&record, told.to_string()).unwrap();
+    // A second session would work in the same folder as this one.
+    let ticket = std::fs::read_to_string(b.repo.join("docs/tickets/T-1.md")).unwrap();
+    b.write("docs/tickets/T-1.md", &format!("{ticket}more\n"));
+    b.run(&["revise", "T-1"]).fails("still working");
+    b.write("docs/tickets/T-1.md", &ticket);
     let records = [
-        json!({"type": "user", "message": {"content": format!("do (ref {reference})")}}),
+        told,
         json!({"type": "assistant", "timestamp": "2026-12-24T00:00:00.000Z", "message": {
             "model": "claude-x", "stop_reason": "end_turn",
             "content": [{"type": "text", "text": "MY STORY\nRESULT ticket=T-1 status=done"}]}}),
     ];
-    std::fs::write(
-        folder.join("0b7e2f8c-0000-4000-8000-000000000001.jsonl"),
-        records.map(|r| r.to_string()).join("\n"),
-    )
-    .unwrap();
+    std::fs::write(record, records.map(|r| r.to_string()).join("\n")).unwrap();
     assert!(b.run(&["collect", "T-1"]).ok().contains("claude-x"));
 
     b.ticket(
@@ -422,6 +426,7 @@ fn the_other_vendor_reviews_the_diff_without_the_builders_story() {
         "{said}"
     );
     assert!(!said.contains("MY STORY"), "{said}");
+    assert!(b.run(&["collect", "R-1"]).ok().contains("+NEW LINE"));
     b.run(&["accept", "R-1"]).fails("no commit to accept");
 }
 
@@ -569,6 +574,10 @@ fn a_codex_lead_does_the_whole_ticket_with_tools() {
     assert!(failed && said.contains("only the lead"), "{said}");
 
     for tool in ["collect", "accept", "merge"] {
+        let mut empty = on.clone();
+        empty["text"] = " ".into();
+        let (failed, said) = m.call(Some("lead"), "reject", empty);
+        assert!(failed && said.contains("text is empty"), "{said}");
         let (failed, said) = m.call(Some("lead"), tool, on.clone());
         assert!(!failed, "{tool}: {said}");
     }

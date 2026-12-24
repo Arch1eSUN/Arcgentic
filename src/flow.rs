@@ -118,6 +118,13 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
 }
 
+fn must_say_something(text: &str) -> Result<()> {
+    if text.trim().is_empty() {
+        bail!("the text is empty");
+    }
+    Ok(())
+}
+
 /// Files that record known violations. Regenerating one can hide a new problem.
 fn is_baseline(file: &str) -> bool {
     let name = file.rsplit('/').next().unwrap_or(file).to_ascii_lowercase();
@@ -935,20 +942,27 @@ impl Flow {
             }
         }
         if row.spec.kind == Kind::Review {
-            let answer = round.and_then(|r| r.last_message).unwrap_or_default();
-            let dir = self.data.join("reviews").join(self.key());
-            std::fs::create_dir_all(&dir)?;
-            let file = dir.join(format!("{id}-round{}.md", row.round));
-            std::fs::write(&file, &answer)?;
-            row.state = State::Delivered;
-            row.findings = Some(file.clone());
-            self.store.save(&mut row)?;
-            self.store
-                .event(&row, "delivered", &file.to_string_lossy())?;
+            if !again {
+                let answer = round.and_then(|r| r.last_message).unwrap_or_default();
+                let dir = self.data.join("reviews").join(self.key());
+                std::fs::create_dir_all(&dir)?;
+                let file = dir.join(format!("{id}-round{}.md", row.round));
+                std::fs::write(&file, answer)?;
+                row.state = State::Delivered;
+                row.findings = Some(file.clone());
+                self.store.save(&mut row)?;
+                self.store
+                    .event(&row, "delivered", &file.to_string_lossy())?;
+            }
+            let file = row
+                .findings
+                .as_deref()
+                .context("the review has no answer")?;
             let _ = write!(
                 said,
-                "{id} reviewed {}:\n\n{answer}",
-                row.spec.review_of.as_deref().unwrap_or("?")
+                "{id} reviewed {}:\n\n{}",
+                row.spec.review_of.as_deref().unwrap_or("?"),
+                std::fs::read_to_string(file)?
             );
             return Ok(said);
         }
@@ -1207,6 +1221,7 @@ impl Flow {
     /// Turn a delivery down; the same session gets the reason and goes on.
     pub fn reject(&self, id: &str, why: &str, force: bool) -> Result<String> {
         self.lead_only()?;
+        must_say_something(why)?;
         let _ticket = self.ticket_lock(id)?;
         let mut row = self.store.get(&self.project(), id)?;
         if !matches!(row.state, State::Delivered | State::Accepted) {
@@ -1230,6 +1245,7 @@ impl Flow {
     /// Answer a blocked worker.
     pub fn send(&self, id: &str, text: &str) -> Result<String> {
         self.lead_only()?;
+        must_say_something(text)?;
         let _ticket = self.ticket_lock(id)?;
         let live = self.live(id)?;
         if live.is_working() || !matches!(live.row.state, State::Running | State::Blocked) {
@@ -1251,9 +1267,15 @@ impl Flow {
         if !problems.is_empty() {
             bail!("{id} is not ready:\n- {}", problems.join("\n- "));
         }
-        let mut row = self.store.get(&self.project(), id)?;
+        let live = self.live(id)?;
+        let mut row = live.row;
         if row.state.is_over() {
             bail!("{id} is {}", row.state.as_str());
+        }
+        // Unlike Codex, a busy Claude session cannot be queued for; the new version
+        // would open a second session in the same worktree.
+        if row.spec.to == Client::Claude && live.phase == Some(Phase::Running) {
+            bail!("{id}'s Claude session is still working; revise when it is done or stopped");
         }
         if row.spec_hash == hash(&t.text) {
             bail!("{id} has not changed since revision {}", row.revision);
