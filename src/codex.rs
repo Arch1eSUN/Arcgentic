@@ -405,13 +405,7 @@ impl Codex {
 
     /// Put a message in the session's queue and have the app run it.
     pub fn send(&self, session: &str, reference: &str, message: &str) -> Result<()> {
-        // Archiving a session that looks finished is normal, but it takes no messages then.
-        if self
-            .record_of(session)
-            .is_some_and(|f| f.starts_with(self.home.join(ARCHIVED)))
-        {
-            Server::start(&self.bin)?.call("thread/unarchive", json!({"threadId": session}))?;
-        }
+        self.bring_back(session)?;
         Server::start(&self.bin)?.call(
             "thread/queue/add",
             json!({"threadId": session, "clientUserMessageId": reference,
@@ -420,8 +414,22 @@ impl Codex {
         self.wake(session)
     }
 
+    /// Users archive a session that looks finished; the app then refuses everything
+    /// about its queue.
+    fn bring_back(&self, session: &str) -> Result<()> {
+        let archived = self.home.join(ARCHIVED);
+        if self
+            .record_of(session)
+            .is_some_and(|f| f.starts_with(archived))
+        {
+            Server::start(&self.bin)?.call("thread/unarchive", json!({"threadId": session}))?;
+        }
+        Ok(())
+    }
+
     /// Take back a message the app has not started. `false`: it is no longer queued.
     pub fn unqueue(&self, session: &str, reference: &str) -> Result<bool> {
+        self.bring_back(session)?;
         let mut server = Server::start(&self.bin)?;
         let queued = server.call("thread/queue/list", json!({"threadId": session}))?;
         let ours = queued["data"]

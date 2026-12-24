@@ -73,6 +73,8 @@ def serve():
             save(state)
             return {}
         t = state["threads"][p["threadId"]]
+        if method.startswith("thread/queue/") and archived(p["threadId"]).exists():
+            raise ValueError(f"session {p['threadId']} is archived")
         if method == "thread/name/set":
             t["name"] = p["name"]
         elif method == "thread/settings/update":
@@ -87,8 +89,6 @@ def serve():
         elif method == "thread/queue/add":
             if p["threadId"] in created:
                 raise ValueError("the turn started here and dies with this process")
-            if archived(p["threadId"]).exists():
-                raise ValueError(f"session {p['threadId']} is archived")
             t["queue"].append([p["clientUserMessageId"], p["input"][0]["text"]])
         elif method == "thread/unarchive":
             file = archived(p["threadId"])

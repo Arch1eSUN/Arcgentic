@@ -81,6 +81,16 @@ fn an_archived_session_comes_back_when_its_ticket_goes_on() {
     b.run(&["reject", "T-1", "--text", "one more line"]).ok();
     b.run(&["collect", "T-1"]).ok();
     assert!(b.delivered().0.contains("one more line"));
+
+    // Also when a message is still waiting in it.
+    b.worker("exit 9");
+    b.run(&["reject", "T-1", "--text", "stop here"]).ok();
+    b.run_held(&["send", "T-1", "--text", "held back"]).ok();
+    assert_eq!(b.delivered().1, 1);
+    b.archive();
+    let said = b.run(&["cancel", "T-1"]).ok();
+    assert!(said.contains("taken back"), "{said}");
+    assert_eq!(b.delivered().1, 0);
 }
 
 #[test]
