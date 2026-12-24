@@ -319,6 +319,11 @@ fn an_uncollected_ticket_is_only_thrown_away_on_purpose() {
         .fails("run `arcgentic clean T-1`");
     b.run(&["clean", "T-1", "--force"]).ok();
     b.run(&["dispatch", "T-1"]).ok();
+    b.run(&["collect", "T-1"]).ok();
+    b.run(&["cancel", "T-1"]).ok();
+    b.run(&["clean", "T-1"]).fails("never merged");
+    let trees = b.git(&["worktree", "list"]);
+    assert_eq!(trees.lines().count(), 2, "a refusal removes nothing");
 }
 
 #[test]
@@ -343,6 +348,21 @@ fn an_app_that_does_not_start_the_session_is_reported() {
     std::fs::remove_file(b.home.join("codex/app-is-deaf")).unwrap();
     b.run(&["send", "T-1", "--text", "start now"]).ok();
     b.run(&["collect", "T-1"]).ok();
+}
+
+#[test]
+fn a_session_never_works_out_of_sight() {
+    let b = Bench::new();
+    b.codex_ticket("T-1", "src/**");
+    b.worker("echo x > src/b.txt");
+    b.run(&["dispatch", "T-1"]).ok();
+    let wake = format!("codex://threads/wake/{}\n", b.thread());
+    assert_eq!(b.links(), wake, "an open window is left as it is");
+    b.run(&["collect", "T-1"]).ok();
+    b.flag("no-window");
+    b.run(&["reject", "T-1", "--text", "again"]).ok();
+    let shown = format!("codex://threads/{}\n", b.thread());
+    assert_eq!(b.links(), format!("{wake}{wake}{shown}"));
 }
 
 #[test]

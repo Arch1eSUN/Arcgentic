@@ -178,6 +178,7 @@ impl Bench {
             .env("ARCGENTIC_HOME", self.home.join("data"))
             .env("ARCGENTIC_CODEX_BIN", &fake)
             .env("ARCGENTIC_OPEN", &fake)
+            .env("ARCGENTIC_OSASCRIPT", &fake)
             .env("CODEX_HOME", self.home.join("codex"))
             .env("CLAUDE_CONFIG_DIR", self.home.join("claude"))
             .env("GATE_LOG", self.home.join("gate.log"));

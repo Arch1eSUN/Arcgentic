@@ -156,6 +156,8 @@ def wake(thread):
 
 if sys.argv[1] == "app-server":
     serve()
+elif sys.argv[1] == "-l":  # osascript, asked whether the app has a window
+    print("false" if (HOME / "no-window").exists() else "true")
 elif sys.argv[1] == "resume":
     state = load()
     del state["threads"][sys.argv[2]]["paused"]

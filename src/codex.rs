@@ -88,7 +88,14 @@ pub struct Codex {
     pub home: PathBuf,
     /// Opens links; `open` outside tests.
     pub opener: PathBuf,
+    /// Asks macOS about windows; `osascript` outside tests.
+    pub osascript: PathBuf,
 }
+
+/// Needs no permission. The app also owns a few strips as high as the menu bar.
+const HAS_WINDOW: &str = r#"ObjC.import("CoreGraphics");
+ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(0, 0))).some(w =>
+  w.kCGWindowOwnerName === "ChatGPT" && w.kCGWindowLayer === 0 && w.kCGWindowBounds.Height > 50)"#;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Project {
@@ -464,6 +471,19 @@ impl Codex {
 
     pub fn wake(&self, session: &str) -> Result<()> {
         self.open_link(&format!("codex://threads/wake/{session}"), true)
+    }
+
+    /// The app can work without any window: after a link started it, or when the user
+    /// closed it. Open one behind the others then; leave an open one as it is.
+    pub fn make_visible(&self, session: &str) -> Result<()> {
+        let has_window = Command::new(&self.osascript)
+            .args(["-l", "JavaScript", "-e", HAS_WINDOW])
+            .output()
+            .is_ok_and(|o| o.stdout.starts_with(b"true"));
+        if has_window {
+            return Ok(());
+        }
+        self.open_link(&format!("codex://threads/{session}"), true)
     }
 
     /// Bring the session's window to the front.

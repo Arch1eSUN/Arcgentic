@@ -578,6 +578,7 @@ impl Flow {
                 )));
             }
         };
+        self.codex.make_visible(&session)?;
         // Read back what the app really runs with, not what we asked for.
         let project = self.codex.project_for(&self.root)?;
         let wrong = round
@@ -1513,6 +1514,11 @@ impl Flow {
     }
 
     fn discard_worktree(&self, row: &Row, force: bool) -> Result<()> {
+        // Every refusal comes before the first removal.
+        let unmerged = row.state != State::Merged && row.commit_sha.is_some();
+        if let Some(branch) = row.branch.as_deref().filter(|_| unmerged && !force) {
+            bail!("{branch} holds work that was never merged; use --force to delete it");
+        }
         if let Some(dir) = row.worktree.as_deref().filter(|d| d.exists()) {
             let left = git::dirty(dir)?;
             if !left.is_empty() && !force {
@@ -1527,15 +1533,10 @@ impl Flow {
             git::run(&self.root, &["worktree", "remove", "--force", &dir])?;
         }
         git::run(&self.root, &["worktree", "prune"])?;
-        if let Some(branch) = &row.branch {
-            let merged = row.state == State::Merged;
-            let unmerged = !merged && row.commit_sha.is_some();
-            if unmerged && !force {
-                bail!("{branch} holds work that was never merged; use --force to delete it");
-            }
-            if git::commit_of(&self.root, &format!("refs/heads/{branch}")).is_ok() {
-                git::run(&self.root, &["branch", "--quiet", "-D", branch])?;
-            }
+        if let Some(branch) = &row.branch
+            && git::commit_of(&self.root, &format!("refs/heads/{branch}")).is_ok()
+        {
+            git::run(&self.root, &["branch", "--quiet", "-D", branch])?;
         }
         Ok(())
     }
@@ -1596,6 +1597,7 @@ impl Flow {
             .codex
             .wait_started(&session, &reference, ID, limit)?
             .context("the app did not start the session in time")?;
+        self.codex.make_visible(&session)?;
         let wrong = round
             .context
             .as_ref()

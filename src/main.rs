@@ -238,6 +238,8 @@ fn open_flow(dir: &Path, caller: Caller) -> Result<Flow> {
             bin: env_path("ARCGENTIC_CODEX_BIN").unwrap_or(bundled),
             home: env_path("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
             opener: opener.clone(),
+            osascript: env_path("ARCGENTIC_OSASCRIPT")
+                .unwrap_or_else(|| "/usr/bin/osascript".into()),
         },
         claude: claude::Claude {
             home: env_path("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")),
