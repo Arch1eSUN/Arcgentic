@@ -517,13 +517,24 @@ pub fn wrong_settings(context: &Value, s: &Session) -> Vec<String> {
         ("folder", &context["cwd"], json!(s.project.root)),
         ("sandbox", &sandbox["type"], json!(kind)),
     ];
+    // The app always adds the system's temporary folders; anything else is too much.
+    let mut roots = sandbox["writable_roots"].clone();
+    if let Some(list) = roots.as_array_mut() {
+        list.retain(|r| !is_temp_folder(r.as_str().unwrap_or_default()));
+    }
     if let Some(dir) = s.writable {
-        want.push(("writable folders", &sandbox["writable_roots"], json!([dir])));
+        want.push(("writable folders", &roots, json!([dir])));
     }
     want.into_iter()
         .filter(|(_, got, want)| *got != want)
         .map(|(what, got, want)| format!("{what} is {got}, not {want}"))
         .collect()
+}
+
+/// `/tmp`, or this user's own folder as `$TMPDIR` names it.
+fn is_temp_folder(path: &str) -> bool {
+    let path = path.strip_prefix("/private").unwrap_or(path);
+    path == "/tmp" || (path.starts_with("/var/folders/") && path.ends_with("/T"))
 }
 
 fn best_project(all: Vec<Project>, repo: &Path) -> Option<Project> {
@@ -662,6 +673,35 @@ mod tests {
         let mut wide = good;
         wide["sandbox"]["writableRoots"] = json!(["/wt", "/work/app"]);
         assert_eq!(s.mismatches(&wide).len(), 1);
+    }
+
+    #[test]
+    fn temporary_folders_may_be_writable_but_nothing_else() {
+        let p = project("app", "/work/app");
+        let s = Session {
+            project: &p,
+            title: "",
+            model: "m",
+            effort: "low",
+            writable: Some(Path::new("/wt")),
+        };
+        let with = |roots: Value| {
+            let used = json!({"model": "m", "effort": "low", "approval_policy": "on-request",
+                "cwd": "/work/app",
+                "sandbox_policy": {"type": "workspace-write", "writable_roots": roots}});
+            wrong_settings(&used, &s).len()
+        };
+        assert_eq!(
+            with(json!([
+                "/wt",
+                "/private/tmp",
+                "/private/var/folders/f3/x/T"
+            ])),
+            0
+        );
+        assert_eq!(with(json!(["/wt", "/private/tmp", "/work/app"])), 1);
+        assert_eq!(with(json!(["/private/tmp"])), 1);
+        assert_eq!(with(json!(["/wt", "/tmp/other-ticket"])), 1);
     }
 
     #[test]

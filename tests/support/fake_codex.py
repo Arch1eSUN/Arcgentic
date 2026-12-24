@@ -110,7 +110,8 @@ def wake(thread):
         record(thread, "turn_context", {
             "model": t["model"], "effort": t["effort"], "cwd": t["cwd"],
             "approval_policy": t["approvalPolicy"],
-            "sandbox_policy": {"type": names[kind], "writable_roots": roots}})
+            "sandbox_policy": {"type": names[kind],
+                               "writable_roots": roots + ["/private/tmp"] if roots else []}})
         event(thread, {"type": "item_completed", "item": {
             "type": "UserMessage", "client_id": reference,
             "content": [{"type": "text", "text": text}]}})
