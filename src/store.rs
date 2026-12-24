@@ -17,7 +17,7 @@ pub fn now_ms() -> i64 {
 }
 
 /// Ordered schema steps; `PRAGMA user_version` is the number applied so far.
-const MIGRATIONS: [&str; 1] = [V1];
+const MIGRATIONS: [&str; 2] = [V1, V2];
 
 const V1: &str = "
 CREATE TABLE tickets (
@@ -79,6 +79,8 @@ CREATE TABLE waiters (
 );
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
+
+const V2: &str = "ALTER TABLE gate_runs ADD COLUMN waited_ms INTEGER NOT NULL DEFAULT 0;";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -186,6 +188,7 @@ pub struct GateRun {
     pub gate: String,
     pub exit_code: i32,
     pub ms: i64,
+    pub waited_ms: i64,
     pub log: PathBuf,
 }
 
@@ -366,8 +369,8 @@ impl Store {
 
     pub fn gate_ran(&self, row: &Row, commit: &str, run: &GateRun) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO gate_runs (project, ticket, commit_sha, gate, exit_code, ms, log, at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            "INSERT INTO gate_runs (project, ticket, commit_sha, gate, exit_code, ms, log, at, waited_ms)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             params![
                 row.project,
                 row.spec.id,
@@ -376,7 +379,8 @@ impl Store {
                 run.exit_code,
                 run.ms,
                 run.log.to_string_lossy(),
-                now_ms()
+                now_ms(),
+                run.waited_ms
             ],
         )?;
         Ok(())
@@ -385,7 +389,7 @@ impl Store {
     /// The latest run of each gate on exactly this commit.
     pub fn gates_on(&self, row: &Row, commit: &str) -> Result<Vec<GateRun>> {
         let mut q = self.conn.prepare(
-            "SELECT gate, exit_code, ms, log FROM gate_runs WHERE id IN (
+            "SELECT gate, exit_code, ms, log, waited_ms FROM gate_runs WHERE id IN (
                 SELECT max(id) FROM gate_runs
                 WHERE project = ?1 AND ticket = ?2 AND commit_sha = ?3 GROUP BY gate)
              ORDER BY id",
@@ -396,6 +400,7 @@ impl Store {
                 exit_code: r.get(1)?,
                 ms: r.get(2)?,
                 log: PathBuf::from(r.get::<_, String>(3)?),
+                waited_ms: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -502,7 +507,8 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     let version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? as usize;
     if version > MIGRATIONS.len() {
         bail!(
-            "the database is v{version}, this arcgentic only knows up to v{}; upgrade arcgentic",
+            "The running version of arcgentic is older than the database (v{version}) and supports up to v{}. \
+             If you just upgraded arcgentic, restart the app or session that runs it. Otherwise, upgrade arcgentic.",
             MIGRATIONS.len()
         );
     }
@@ -570,6 +576,33 @@ mod tests {
     }
 
     #[test]
+    fn v1_gate_runs_survive_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.db");
+        let conn = Connection::open(&file).unwrap();
+        conn.execute_batch(V1).unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version = 1;
+             INSERT INTO gate_runs (project, ticket, commit_sha, gate, exit_code, ms, log, at)
+             VALUES ('/p', 'T-1', 'old', 'test', 3, 42, '/log', 1);",
+        )
+        .unwrap();
+        drop(conn);
+
+        let s = Store::open(&file).unwrap();
+        let r = row("T-1");
+        let mut runs = s.gates_on(&r, "old").unwrap();
+        assert_eq!(runs.len(), 1);
+        let mut run = runs.pop().unwrap();
+        assert_eq!(run.gate, "test");
+        assert_eq!(run.log, Path::new("/log"));
+        assert_eq!((run.exit_code, run.ms, run.waited_ms), (3, 42, 0));
+        run.waited_ms = 123;
+        s.gate_ran(&r, "new", &run).unwrap();
+        assert_eq!(s.gates_on(&r, "new").unwrap()[0].waited_ms, 123);
+    }
+
+    #[test]
     fn only_the_newest_run_of_a_gate_on_that_commit_counts() {
         let (_d, s) = store();
         let r = row("T-1");
@@ -578,6 +611,7 @@ mod tests {
                 gate: "lint".into(),
                 exit_code,
                 ms: 1,
+                waited_ms: 0,
                 log: "/l".into(),
             };
             s.gate_ran(&r, commit, &run).unwrap();
@@ -623,6 +657,10 @@ mod tests {
     fn a_database_from_a_newer_version_is_left_alone() {
         let (d, s) = store();
         s.conn.pragma_update(None, "user_version", 99).unwrap();
-        assert!(Store::open(&d.path().join("a.db")).is_err());
+        let err = Store::open(&d.path().join("a.db")).err().unwrap();
+        assert!(
+            err.to_string().contains("restart the app or session"),
+            "{err}"
+        );
     }
 }

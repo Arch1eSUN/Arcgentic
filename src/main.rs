@@ -387,7 +387,7 @@ fn run_gate(flow: &Flow, name: &str) -> Result<ExitCode> {
         "{}",
         gate::tail(&log, if run.exit_code == 0 { 5 } else { 60 })
     );
-    println!("gate {name}: exit {} ({})", run.exit_code, log.display());
+    println!("{}", gate::line(&run, false));
     Ok(exit_code(run.exit_code))
 }
 

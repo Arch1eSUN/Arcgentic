@@ -1112,14 +1112,7 @@ impl Flow {
         )?);
         s.push('\n');
         for g in self.store.gates_on(row, commit)? {
-            let _ = writeln!(
-                s,
-                "gate {}: exit {} in {:.1}s ({})",
-                g.gate,
-                g.exit_code,
-                g.ms as f64 / 1000.0,
-                g.log.display()
-            );
+            let _ = writeln!(s, "{}", gate::line(&g, true));
             if g.exit_code != 0 {
                 let _ = writeln!(s, "{}", gate::tail(&g.log, 30));
             }
