@@ -146,6 +146,18 @@ impl Bench {
         assert!(done.unwrap().success());
     }
 
+    /// What the user does with a session that looks finished.
+    pub fn archive(&self) {
+        let name = format!("rollout-2026-12-24T00-00-00-{}.jsonl", self.thread());
+        let codex = self.home.join("codex");
+        std::fs::create_dir_all(codex.join("archived_sessions")).unwrap();
+        std::fs::rename(
+            codex.join("sessions/2026/12/24").join(&name),
+            codex.join("archived_sessions").join(&name),
+        )
+        .unwrap();
+    }
+
     /// Everything the session was ever told, and what is still queued for it.
     pub fn delivered(&self) -> (String, usize) {
         let name = format!("rollout-2026-12-24T00-00-00-{}.jsonl", self.thread());

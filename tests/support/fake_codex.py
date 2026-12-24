@@ -6,6 +6,7 @@ thread/start are lost unless they are written again, and a message queued by the
 process that created the session never runs. Any other call is a link that the
 app opens; waking a session runs `worker.sh` as the model would work. Once the
 user has stopped a session, its queue waits for `resume <session>`, the app's button.
+An archived session, one whose record is in archived_sessions, takes no messages.
 """
 import json, os, pathlib, subprocess, sys, uuid
 
@@ -26,6 +27,10 @@ def record(thread, kind, payload):
     folder.mkdir(parents=True, exist_ok=True)
     with open(folder / f"rollout-2026-12-24T00-00-00-{thread}.jsonl", "a") as f:
         f.write(json.dumps({"type": kind, "payload": payload}) + "\n")
+
+
+def archived(thread):
+    return HOME / f"archived_sessions/rollout-2026-12-24T00-00-00-{thread}.jsonl"
 
 
 def event(thread, payload):
@@ -82,7 +87,12 @@ def serve():
         elif method == "thread/queue/add":
             if p["threadId"] in created:
                 raise ValueError("the turn started here and dies with this process")
+            if archived(p["threadId"]).exists():
+                raise ValueError(f"session {p['threadId']} is archived")
             t["queue"].append([p["clientUserMessageId"], p["input"][0]["text"]])
+        elif method == "thread/unarchive":
+            file = archived(p["threadId"])
+            file.rename(HOME / "sessions/2026/12/24" / file.name)
         elif method == "thread/queue/list":
             return {"data": [{"id": "q-" + ref, "clientUserMessageId": ref} for ref, _ in t["queue"]],
                     "nextCursor": None}

@@ -71,6 +71,19 @@ fn a_rejected_delivery_goes_back_to_the_same_session() {
 }
 
 #[test]
+fn an_archived_session_comes_back_when_its_ticket_goes_on() {
+    let b = Bench::new();
+    b.codex_ticket("T-1", "src/**");
+    b.worker("echo x >> src/b.txt");
+    b.run(&["dispatch", "T-1"]).ok();
+    b.archive();
+    b.run(&["collect", "T-1"]).ok();
+    b.run(&["reject", "T-1", "--text", "one more line"]).ok();
+    b.run(&["collect", "T-1"]).ok();
+    assert!(b.delivered().0.contains("one more line"));
+}
+
+#[test]
 fn work_outside_the_tickets_paths_is_not_committed() {
     let b = Bench::new();
     b.codex_ticket("T-1", "src/**");

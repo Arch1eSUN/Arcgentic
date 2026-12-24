@@ -20,10 +20,11 @@ use crate::store::now_ms;
 
 pub const APP: &str = "/Applications/ChatGPT.app";
 const CALL_LIMIT: Duration = Duration::from_secs(30);
+const ARCHIVED: &str = "archived_sessions";
 
 /// Methods and the parameters we rely on; `doctor` checks them against the
 /// interface the installed app describes.
-pub const NEEDED: [(&str, &str, &[&str]); 10] = [
+pub const NEEDED: [(&str, &str, &[&str]); 11] = [
     ("project/list", "ProjectListParams", &["cursor", "limit"]),
     (
         "project/create",
@@ -72,6 +73,7 @@ pub const NEEDED: [(&str, &str, &[&str]); 10] = [
         "ThreadQueueAddParams",
         &["threadId", "clientUserMessageId", "input"],
     ),
+    ("thread/unarchive", "ThreadUnarchiveParams", &["threadId"]),
     ("thread/queue/list", "ThreadQueueListParams", &["threadId"]),
     (
         "thread/queue/delete",
@@ -403,6 +405,13 @@ impl Codex {
 
     /// Put a message in the session's queue and have the app run it.
     pub fn send(&self, session: &str, reference: &str, message: &str) -> Result<()> {
+        // Archiving a session that looks finished is normal, but it takes no messages then.
+        if self
+            .record_of(session)
+            .is_some_and(|f| f.starts_with(self.home.join(ARCHIVED)))
+        {
+            Server::start(&self.bin)?.call("thread/unarchive", json!({"threadId": session}))?;
+        }
         Server::start(&self.bin)?.call(
             "thread/queue/add",
             json!({"threadId": session, "clientUserMessageId": reference,
@@ -507,10 +516,10 @@ impl Codex {
         Ok(round)
     }
 
-    /// The session's record; it moves to `archived_sessions` when archived.
+    /// The session's record; it moves when the session is archived.
     pub fn record_of(&self, session: &str) -> Option<PathBuf> {
         let suffix = format!("{session}.jsonl");
-        ["sessions", "archived_sessions"]
+        ["sessions", ARCHIVED]
             .iter()
             .find_map(|d| find_file(&self.home.join(d), &|name| name.ends_with(&suffix)))
     }
