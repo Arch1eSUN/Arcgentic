@@ -64,7 +64,7 @@ opened afterwards have the tools. The section holds a path on your Mac, so do no
 it. `arcgentic mcp install --global` writes to your own Codex config instead, for every project.
 
 **5. Check the routes.** The first command sends one small Codex turn, which counts towards
-your usage, and leaves a session called `arcgentic doctor (safe to delete)`. The second only looks.
+your usage, and leaves a session called `arcgentic doctor (safe to delete)`. The second sends nothing.
 
 ```bash
 arcgentic doctor --live
@@ -134,8 +134,8 @@ arcgentic wait T-001
 | 4 | The time given with `--timeout` ran out. The ticket goes on. | Wait again. |
 
 Without `--timeout` it waits as long as it takes. With several IDs it returns for the first
-ticket that needs you. Collect or answer that one, or leave it out, before you wait for the
-rest; otherwise it returns at once.
+ticket that needs you. Leave that ID out when you wait for the rest, also after you collected
+it; otherwise it returns at once. After `send` or `reject` the ticket can be waited for again.
 
 **4. Collect.**
 
@@ -154,7 +154,8 @@ Read the diff: git diff 60e22bec..e3acb9b1
 Then `accept T-001` or `reject T-001`.
 ```
 
-`collect` exits with 0 even when a gate fails, so read the gate lines. Whatever the user typed
+`collect` exits with 0 even when a gate fails, so read the gate lines. It exits with 1 when a
+gate could not be run at all; correct the cause and run `collect` again. Whatever the user typed
 into the worker's session comes first, as `The user told the session: ...`. Take it into account:
 it may explain a difference from the ticket. For a Claude worker the model that answered is named too.
 
@@ -188,8 +189,9 @@ arcgentic merge T-001
 ```
 
 It prints ``T-001 is on `main` as e3acb9b1. Nothing was pushed.`` and removes the worktree and the
-branch. If `main` has moved since the dispatch, or a rejection added a second commit, the work is
-first redone as one commit on top of `main` and the gates run again on that commit.
+branch, or says that they are still there; then use `clean`. If `main` has moved
+since the dispatch, or a rejection added a second commit, the work is first redone as one commit on
+top of `main` and the gates run again on that commit.
 
 ## One ticket with a Codex lead
 
@@ -223,7 +225,7 @@ These rules hold throughout and are not repeated in the table:
 - Apart from `ticket new`, `ticket check` and `dispatch`, a command given an ID refuses a ticket
   that was not dispatched in this project.
 - All commands except `lock` and `mcp serve` need a Git repository.
-- A tool refuses when the app does not say which session is calling.
+- A tool refuses when it cannot tell which session is calling.
 - On the command line a refusal exits with 1 and prints a line that starts with `arcgentic:`; wrong
   arguments exit with 2. A tool returns an error result with the reason, without exit code or prefix.
 
@@ -232,36 +234,38 @@ These rules hold throughout and are not repeated in the table:
 | `arcgentic surface` | `surface` | Before planning, to see how the project already checks itself | An invalid `arcgentic.toml` |
 | `arcgentic ticket new "Document local setup" --to codex` | `new_ticket` | To start a ticket file | A folder without a valid `arcgentic.toml` |
 | `arcgentic ticket check T-001` | `check_ticket` | After writing or changing a ticket | Everything in [When ticket check refuses](tickets.md#when-ticket-check-refuses) |
-| `arcgentic dispatch T-001` | `dispatch` | To send a ticket that is ready. `--by-hand` (`by_hand`) fills in a Codex chat for the user when the automatic route is broken; the app's own model and permissions then apply | What `ticket check` refuses; a ticket that is already out; a cancelled one that was not cleaned; any ticket while `max_running` others are being worked on; a model, effort or project Codex does not have; a `worktree.setup` that fails or leaves changes |
+| `arcgentic dispatch T-001` | `dispatch` | To send a ticket that is ready. `--by-hand` (`by_hand`) fills in a Codex chat for the user when the automatic route is broken; the app's own model and permissions then apply | What `ticket check` refuses; a ticket that is already out; a cancelled one that was not cleaned; any ticket while `max_running` others are being worked on; a project Codex does not have and, without `--by-hand`, such a model or effort; a `worktree.setup` that fails or leaves changes |
 | `arcgentic wait T-001` | command line only | In the background after `dispatch`, `reject`, `send` or `revise` | Nothing more |
 | `arcgentic status` | `status` | To see all tickets, or one in detail with `arcgentic status T-001` (`ticket`) | Nothing more |
-| `arcgentic collect T-001` | `collect` | When a ticket is finished. On a delivered build it only runs the gates again | A ticket that is not finished; no changes; files outside `paths`; conflict markers; a switched branch; a commit that a Git hook refuses |
+| `arcgentic collect T-001` | `collect` | When a ticket is finished. On a delivered build it only runs the gates again; on a collected review it prints the saved answer | A ticket that is not finished; no changes; files outside `paths`; conflict markers; a switched branch; a commit that a Git hook refuses; a delivered worktree that changed since; a gate the base no longer has |
 | `arcgentic accept T-001` | `accept` | After reading the diff | A ticket that is not delivered; a review; a gate that failed or did not run; a worktree changed since `collect`; a changed baseline or snapshot file without `--allow-baseline` (`allow_baseline`) |
-| `arcgentic reject T-001 --text "Use port 8080."` | `reject` | To send a delivered or accepted ticket back to its session. On the command line, `--file PATH` reads the text from a file | A ticket without a delivery; a third rejection without `--force` (`force`); on the command line only, a blank text. The tool requires `text` but sends a blank one and counts the rejection, so write what has to change |
-| `arcgentic send T-001 --text "Use port 8080."` | `send` | To answer a blocked ticket, or one that could not be collected. On the command line, `--file PATH` works here too | A ticket that is running, not started, delivered, accepted, merged or cancelled; on the command line only, a blank text. The tool requires `text` but sends a blank one, so write the answer |
-| `arcgentic revise T-001` | `revise` | After changing the file of a ticket that is out | What `ticket check` refuses; an unchanged file; a merged or cancelled ticket; a change to `to`, `kind`, `base`, `model` or `effort` |
+| `arcgentic reject T-001 --text "Use port 8080."` | `reject` | To send a delivered or accepted ticket back to its session. On the command line, `--file PATH` reads the text from a file | A ticket without a delivery; a third rejection without `--force` (`force`); a blank text |
+| `arcgentic send T-001 --text "Use port 8080."` | `send` | To answer a blocked ticket, or to add something to one that finished and is not collected. On the command line, `--file PATH` works here too | A ticket that is running, not started, delivered, accepted, merged or cancelled; a blank text |
+| `arcgentic revise T-001` | `revise` | After changing the file of a ticket that is out | What `ticket check` refuses; an unchanged file; a merged or cancelled ticket; one whose Claude session is still working; a change to `to`, `kind`, `base`, `model` or `effort` |
 | `arcgentic cancel T-001` | `cancel` | To drop a ticket, or to finish a review | A merged or cancelled ticket |
 | `arcgentic merge-plan` | `merge_plan` | Before merging several accepted tickets. It warns about lower reserved numbers that are not accepted yet | Reservations that demand opposite orders |
 | `arcgentic merge T-001` | `merge` | To put an accepted ticket on its base. It never pushes | A ticket that is not accepted; a worktree changed since `collect`; a conflict or failing gate on a base that moved; work that is already on the base; local files on the base that Git would overwrite |
 | `arcgentic clean T-001` | `clean` | After `cancel`, or when `merge` says the worktree is still there | A ticket that is neither merged nor cancelled; uncommitted or unmerged work without `--force` (`force`) |
-| `arcgentic gate lint` | command line only | To run one gate in the current folder. It exits with the gate's code | A gate that is not in the folder's `arcgentic.toml` |
-| `arcgentic lock docs-lint -- git status --short` | command line only | To run a command under the same machine-wide lock as a gate. It exits with the command's code | A lock name with other characters than letters, digits, `-`, `_` and `.` |
+| `arcgentic gate lint` | command line only | To run one gate in the current folder. It exits with the gate's code, or 1 if a signal ended it | A gate that is not in the folder's `arcgentic.toml` |
+| `arcgentic lock docs-lint -- git status --short` | command line only | To run a command under the same machine-wide lock as a gate. It exits with the command's code, or 1 if a signal ended it | A lock name with other characters than letters, digits, `-`, `_` and `.` |
 | `arcgentic project show` | command line only | To see which Codex project the repository belongs to | A repository without a Codex project |
 | `arcgentic project add` | command line only | To add the repository as a Codex project. `--name NAME` replaces the folder name | A repository that already belongs to one |
-| `arcgentic mcp install` | command line only | Once, for a Codex lead | A repository without a Codex project, unless `--global`; a config file that is invalid or already has another arcgentic section |
+| `arcgentic mcp install` | command line only | Once, for a Codex lead | A repository without a Codex project, unless `--global`; a config file that is invalid, already has another arcgentic section or cannot take one at its end; the message says what to do by hand |
 | `arcgentic mcp serve` | command line only | Never by hand: Codex starts it | Nothing more |
 | `arcgentic next` | command line only | In a worker's Claude session, in the background, to be handed a ticket. `--ticket T-001` waits for that ticket only | Any place other than a Claude Code session |
 | `arcgentic doctor` | command line only | When a route seems broken, and with `--live` after an app update | `--model` and `--effort` without `--live` |
 
 **Reviews.** A ticket with `kind: review` goes through `dispatch`, `wait` and `collect` like any
 other. `collect` prints the reviewer's answer and saves it; `status R-1` shows the file for a review
-called R-1. Collect a review once: a second `collect` replaces the saved answer with an empty one.
-A review has no commit to accept, so finish with `cancel`.
+called R-1. A review has no commit to accept, so finish with `cancel`.
 
 **Revising a ticket that is being worked on.** Wait until its session is done, if you can. In Codex
-the new version queues behind the current turn. If it does not start within about 30 seconds it is
-taken back and the ticket becomes blocked; `send` then delivers it. In Claude a second session is
-filled in while the first still works in the same worktree.
+the new version queues behind the current turn. If it does not start within 30 seconds it is taken
+back and the ticket becomes blocked; `send` then delivers it. For Claude `revise` refuses until the
+session is done or stopped, because the new version could open a second one in the same worktree.
+
+**When ChatGPT is closed or has no window.** arcgentic starts the app, allows it two minutes instead
+of 30 seconds, and opens a window behind the others so that the session can be seen.
 
 ## What needs the user
 
@@ -276,6 +280,9 @@ filled in while the first still works in the same worktree.
   above the input box. The same applies to the notices for a Codex lead that the user stopped.
 - **Pressing stop in a Codex session that is still working** after `cancel`, or that runs with the
   wrong settings. arcgentic opens the window but cannot stop the turn.
+- **Approving a Codex lead's `accept` or `merge` that the app's automatic reviewer refused.** The
+  reviewer can be wrong, for example when it takes other work on the base for part of the ticket.
+  The lead explains the refusal and asks in its own session. It does not look for another way.
 - **Agreeing to a third rejection.** The lead uses `--force` only after that.
 
 ## When something goes wrong
@@ -287,10 +294,11 @@ Every row names the command; a Codex lead uses the tool of the same name where t
 | Blocked | `wait` exits with 3 and prints the worker's reason | Answers with `send`, after asking the user if the decision is theirs, or drops the ticket with `cancel`. |
 | Stopped | Blocked: `the user stopped the session` | Asks the user what they want before sending anything; after `send`, a Codex session needs Resume. |
 | Not started | `dispatch` fails with `did not start` and the ticket is blocked | Runs `arcgentic doctor`, then `send` to try again. |
-| Wrong settings, found before the start | `dispatch` fails with `the session did not keep its settings`; nothing is left behind | Runs `arcgentic doctor --live` and tells the user; `--by-hand` would drop arcgentic's limits on the session. |
+| Wrong settings, found before the start | `dispatch` fails with `the session did not keep its settings`; the ticket is not dispatched | Runs `arcgentic doctor --live` and tells the user; `--by-hand` would drop arcgentic's limits on the session. |
 | Wrong settings, found after the start | `dispatch` fails with `the app runs it with other settings` and the ticket is blocked | Asks the user to press stop in the window that opened, then uses `cancel` and `clean` and dispatches again. |
 | Failed gate | `collect` prints the exit code and the end of the log | Sends it back with `reject` and the error; if the cause was outside the work, fixes that and runs `collect` again. |
 | Not collected | `collect` fails, for example for files outside `paths` | Tells the session what to undo with `send`, or removes the cause and runs `collect` again. |
-| Merge conflict | `merge` fails, names the files and blocks the ticket; the base is unchanged | Has its session resolve the markers with `send`, then `collect`, `accept` and `merge` again. |
+| Merge conflict | `merge` fails, names the files and blocks the ticket; the base is unchanged | Has its session resolve the markers, and regenerate generated files, with `send`, then `collect`, `accept` and `merge` again. |
 | Gate fails on the moved base | `merge` fails with the report and blocks the ticket; the base is unchanged | Sends the error with `send`, then `collect`, `accept` and `merge` again. |
+| An older program is still running | Every tool of a Codex lead fails after arcgentic was updated; the message says that the database is newer | Asks the user to restart ChatGPT, which starts the new program. |
 | Two rejections | The third `reject` is refused | Stops, tells the user what the ticket is stuck on, and goes on with `--force` only if they agree. |
