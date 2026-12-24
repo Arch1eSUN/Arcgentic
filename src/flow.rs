@@ -803,6 +803,40 @@ impl Flow {
         Ok(s.trim_end().to_string())
     }
 
+    pub fn merge_plan(&self) -> Result<String> {
+        let mut rows = self.store.list(&self.project())?;
+        rows.retain(|r| r.spec.kind == Kind::Build && !r.state.is_over());
+        let plan = crate::order::plan(&rows)?;
+        if plan.is_empty() {
+            return Ok("No accepted tickets.".into());
+        }
+        let numbers = |row: &Row| {
+            row.spec
+                .reserves
+                .iter()
+                .map(|(kind, block)| format!("{kind} {block}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut out = String::from("Merge in this order:");
+        for (i, (row, lower)) in plan.iter().enumerate() {
+            let _ = write!(out, "\n{}. {} {}", i + 1, row.id(), row.spec.title);
+            if !row.spec.reserves.is_empty() {
+                let _ = write!(out, " [{}]", numbers(row));
+            }
+            for other in lower {
+                let _ = write!(
+                    out,
+                    "\n   Warning: {} ({}) [{}]; merging now puts the numbers out of order.",
+                    other.id(),
+                    other.state.as_str(),
+                    numbers(other)
+                );
+            }
+        }
+        Ok(out)
+    }
+
     /// Every gate of the ticket with its exit code on this commit, or "not run".
     fn gate_summary(&self, row: &Row, commit: &str) -> Result<String> {
         let runs = self.store.gates_on(row, commit)?;

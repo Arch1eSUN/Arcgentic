@@ -10,6 +10,7 @@ mod gate;
 mod git;
 mod globs;
 mod lock;
+mod order;
 mod round;
 mod store;
 mod surface;
@@ -82,6 +83,8 @@ enum Cmd {
     Revise { id: String },
     /// Stop following a ticket
     Cancel { id: String },
+    /// Show accepted tickets in merge order and warn about lower reservations
+    MergePlan,
     /// Put an accepted ticket on its base branch
     Merge { id: String },
     /// Remove the worktree and branch of a merged or cancelled ticket
@@ -287,6 +290,7 @@ fn run(command: Cmd) -> Result<ExitCode> {
         Cmd::Send { id, text } => flow.send(&id, &text.read()?)?,
         Cmd::Revise { id } => flow.revise(&id)?,
         Cmd::Cancel { id } => flow.cancel(&id)?,
+        Cmd::MergePlan => flow.merge_plan()?,
         Cmd::Merge { id } => flow.merge(&id)?,
         Cmd::Clean { id, force } => flow.clean(&id, force)?,
         Cmd::Gate { name } => return run_gate(&flow, &name),
