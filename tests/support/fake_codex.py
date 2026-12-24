@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Stands in for both the `codex` program and the ChatGPT app.
+
+`app-server` answers like the real one, including its traps: settings given to
+thread/start are lost unless they are written again, and a message queued by the
+process that created the session never runs. Any other call is a link that the
+app opens; waking a session runs `worker.sh` as the model would work.
+"""
+import json, os, pathlib, subprocess, sys, uuid
+
+HOME = pathlib.Path(os.environ["CODEX_HOME"])
+STATE = HOME / "fake.json"
+
+
+def load():
+    return json.loads(STATE.read_text())
+
+
+def save(state):
+    STATE.write_text(json.dumps(state))
+
+
+def record(thread, kind, payload):
+    folder = HOME / "sessions/2026/12/24"
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / f"rollout-2026-12-24T00-00-00-{thread}.jsonl", "a") as f:
+        f.write(json.dumps({"type": kind, "payload": payload}) + "\n")
+
+
+def event(thread, payload):
+    record(thread, "event_msg", payload)
+
+
+def sandbox(t):
+    if t["permissions"] == ":workspace":
+        return "workspace", t["roots"]
+    return ("read" if t["permissions"] == ":read-only" else "danger"), []
+
+
+def serve():
+    created = set()
+
+    def handle(method, p):
+        state = load()
+        if method == "project/list":
+            return {"data": state["projects"], "nextCursor": None}
+        if method == "project/create":
+            made = {"id": str(uuid.uuid4()), "name": p["name"], "roots": p["roots"]}
+            state["projects"].append(made)
+            save(state)
+            return {"project": made}
+        if method == "model/list":
+            efforts = [{"reasoningEffort": e} for e in ("low", "medium")]
+            return {"data": [{"id": "m", "model": "m", "supportedReasoningEfforts": efforts}]}
+        if method == "thread/start":
+            thread = str(uuid.uuid4())
+            created.add(thread)
+            state["threads"][thread] = {
+                "cwd": p["cwd"], "roots": p.get("runtimeWorkspaceRoots", []), "queue": [],
+                "model": "default", "effort": "ultra", "permissions": ":danger-full-access",
+                "approvalPolicy": "never", "approvalsReviewer": "user",
+            }
+            save(state)
+            return {"thread": {"id": thread}}
+        if method == "thread/delete":
+            del state["threads"][p["threadId"]]
+            save(state)
+            return {}
+        t = state["threads"][p["threadId"]]
+        if method == "thread/name/set":
+            t["name"] = p["name"]
+        elif method == "thread/settings/update":
+            if not (HOME / "loses-settings").exists():
+                t.update({k: v for k, v in p.items() if k != "threadId"})
+        elif method == "thread/resume":
+            kind, roots = sandbox(t)
+            names = {"workspace": "workspaceWrite", "read": "readOnly", "danger": "dangerFullAccess"}
+            return {"model": t["model"], "reasoningEffort": t["effort"], "cwd": t["cwd"],
+                    "approvalPolicy": t["approvalPolicy"], "approvalsReviewer": t["approvalsReviewer"],
+                    "sandbox": {"type": names[kind], "writableRoots": roots}}
+        elif method == "thread/queue/add":
+            if p["threadId"] in created:
+                raise ValueError("the turn started here and dies with this process")
+            t["queue"].append([p["clientUserMessageId"], p["input"][0]["text"]])
+        else:
+            raise ValueError(f"unknown method {method}")
+        save(state)
+        return {}
+
+    for line in sys.stdin:
+        m = json.loads(line)
+        if "id" not in m:
+            continue
+        try:
+            answer = {"result": {} if m["method"] == "initialize" else handle(m["method"], m["params"])}
+        except Exception as e:
+            answer = {"error": {"code": -1, "message": repr(e)}}
+        print(json.dumps({"id": m["id"], **answer}), flush=True)
+
+
+def wake(thread):
+    state = load()
+    t = state["threads"][thread]
+    queue, t["queue"] = t["queue"], []
+    save(state)
+    kind, roots = sandbox(t)
+    names = {"workspace": "workspace-write", "read": "read-only", "danger": "danger-full-access"}
+    for reference, text in queue:
+        event(thread, {"type": "task_started", "turn_id": reference})
+        record(thread, "turn_context", {
+            "model": t["model"], "effort": t["effort"], "cwd": t["cwd"],
+            "approval_policy": t["approvalPolicy"],
+            "sandbox_policy": {"type": names[kind], "writable_roots": roots}})
+        event(thread, {"type": "item_completed", "item": {
+            "type": "UserMessage", "client_id": reference,
+            "content": [{"type": "text", "text": text}]}})
+        worker = HOME / "worker.sh"
+        if not worker.exists():
+            continue  # keeps running until the test ends the turn itself
+        done = subprocess.run(["/bin/sh", str(worker)], cwd=(roots or [t["cwd"]])[0],
+                              env={**os.environ, "MESSAGE": text, "TITLE": t.get("name", "")},
+                              capture_output=True, text=True)
+        if done.returncode == 9:
+            event(thread, {"type": "turn_aborted", "reason": "interrupted"})
+        else:
+            event(thread, {"type": "task_complete", "last_agent_message": done.stdout + done.stderr})
+
+
+if sys.argv[1] == "app-server":
+    serve()
+else:
+    link = sys.argv[-1]
+    with open(HOME / "links.log", "a") as f:
+        f.write(link + "\n")
+    if link.startswith("codex://threads/wake/") and not (HOME / "app-is-deaf").exists():
+        wake(link.rsplit("/", 1)[1])

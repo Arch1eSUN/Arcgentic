@@ -1,0 +1,31 @@
+[package]
+name = "arcgentic"
+version = "3.0.0-beta.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Tickets between coding agents: one lead session splits the work, visible desktop sessions do it"
+license = "MIT"
+repository = "https://github.com/Arch1eSUN/Arcgentic"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+globset = "0.4"
+libc = "0.2"
+rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "transport-io", "schemars"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde-saphyr = "3"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.11"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std"] }
+toml = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }

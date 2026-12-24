@@ -1,0 +1,1462 @@
+//! The life of a ticket: dispatch, wait, collect, accept or send back, merge.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use sha2::{Digest, Sha256};
+
+use crate::claude::Claude;
+use crate::codex::{self, Codex, Session};
+use crate::config::Config;
+use crate::round::{Phase, Round};
+use crate::store::{Row, State, Store, now_ms};
+use crate::ticket::{self, Client, Kind, Ticket};
+use crate::{gate, git, globs, lock};
+
+const START_LIMIT: Duration = Duration::from_secs(30);
+/// Opening the app from scratch takes longer than waking a running one.
+const COLD_START_LIMIT: Duration = Duration::from_secs(120);
+/// After this many rejections the lead has to talk to the user.
+const MAX_REJECTS: i64 = 2;
+
+/// Who runs this command.
+#[derive(Debug, Clone, Default)]
+pub struct Caller {
+    pub client: Option<Client>,
+    pub session: Option<String>,
+}
+
+pub struct Flow {
+    /// `~/Library/Application Support/Arcgentic`
+    pub data: PathBuf,
+    /// Outside iCloud, and outside /tmp, which every Codex sandbox may write to.
+    pub worktrees: PathBuf,
+    pub store: Store,
+    pub codex: Codex,
+    pub claude: Claude,
+    pub caller: Caller,
+    /// The folder the command runs in; tickets are read from here.
+    pub top: PathBuf,
+    /// The repository's main folder; it identifies the project.
+    pub root: PathBuf,
+}
+
+/// Why a round is sent, and what the lead adds to it.
+pub enum Note<'a> {
+    First,
+    /// The delivery was reviewed and turned down.
+    Rejected(&'a str),
+    /// An answer to a blocked worker.
+    Reply(&'a str),
+    Revised,
+}
+
+/// How a ticket stands right now, the app's record included.
+pub struct Live {
+    pub row: Row,
+    pub phase: Option<Phase>,
+    pub round: Option<Round>,
+}
+
+impl Live {
+    pub fn label(&self) -> String {
+        match (&self.row.state, &self.phase) {
+            (State::Running, Some(Phase::Waiting)) => "not started yet".into(),
+            (State::Running, Some(Phase::Running)) => "running".into(),
+            (State::Running, Some(Phase::Done)) => "finished, not collected".into(),
+            (State::Running, Some(Phase::Blocked(_))) => "blocked".into(),
+            (s, _) => s.as_str().into(),
+        }
+    }
+
+    pub fn blocked_reason(&self) -> Option<&str> {
+        match (&self.row.state, &self.phase) {
+            (State::Running, Some(Phase::Blocked(why))) => Some(why),
+            (State::Blocked, _) => self.row.reason.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn is_working(&self) -> bool {
+        self.row.state == State::Running
+            && matches!(self.phase, Some(Phase::Waiting | Phase::Running))
+    }
+}
+
+fn hash(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn short(sha: &str) -> &str {
+    sha.get(..8).unwrap_or(sha)
+}
+
+/// `Export: by month!` as `export-by-month`, for branch names.
+fn slug(title: &str) -> String {
+    let words: Vec<String> = title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let mut out = words.join("-");
+    out.truncate(40);
+    out.trim_end_matches('-').to_string()
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}
+
+/// Files that record known violations. Regenerating one can hide a new problem.
+fn is_baseline(file: &str) -> bool {
+    let name = file.rsplit('/').next().unwrap_or(file).to_ascii_lowercase();
+    name.contains("baseline") || name.ends_with(".snapshot") || name.ends_with(".snap")
+}
+
+impl Flow {
+    fn project(&self) -> String {
+        self.root.to_string_lossy().into_owned()
+    }
+
+    /// Folder name for this project: readable, and unique through the path's hash.
+    fn key(&self) -> String {
+        let name = self.root.file_name().unwrap_or_default().to_string_lossy();
+        format!("{}-{}", slug(&name), &hash(&self.project())[..8])
+    }
+
+    pub fn locks(&self) -> PathBuf {
+        self.data.join("locks")
+    }
+
+    /// One command at a time may change this project's tickets.
+    fn project_lock(&self) -> Result<lock::Lock> {
+        lock::acquire(&self.locks(), &format!("project-{}", self.key()), |who| {
+            eprintln!("waiting for another arcgentic command: {who}");
+        })
+    }
+
+    /// Workers may not dispatch, judge or merge, or two sessions could hand work
+    /// back and forth without the lead.
+    fn lead_only(&self) -> Result<()> {
+        if let Some(session) = &self.caller.session
+            && let Some(id) = self.store.worked_on_by(session)?
+        {
+            bail!(
+                "this session is working on {id}, and only the lead may do that. \
+                 If you need help, end with `RESULT ticket={id} status=blocked reason=...`"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn tickets_dir(&self) -> Result<PathBuf> {
+        Ok(self.top.join(Config::in_folder(&self.top)?.tickets_dir))
+    }
+
+    /// The config that counts for this ticket: the one committed on its base.
+    fn config_for(&self, t: &ticket::Spec) -> Result<Config> {
+        match &t.base {
+            Some(base) if t.kind == Kind::Build => Config::on_base(&self.root, base),
+            _ => Config::in_folder(&self.top),
+        }
+    }
+
+    pub fn check(&self, id: &str) -> Result<(Ticket, Config, Vec<String>)> {
+        let (_, t) = Ticket::find(&self.tickets_dir()?, id)?;
+        let config = self.config_for(&t.spec)?;
+        let others: Vec<_> = self
+            .store
+            .list(&self.project())?
+            .iter()
+            .map(Row::as_other)
+            .collect();
+        let problems = ticket::problems(&t, &config, &others);
+        Ok((t, config, problems))
+    }
+
+    /// Write a ticket for the lead to fill in, and return where it is.
+    pub fn new_ticket(&self, title: &str, to: Client) -> Result<PathBuf> {
+        self.lead_only()?;
+        let _lock = self.project_lock()?;
+        let config = Config::in_folder(&self.top)?;
+        let dir = self.top.join(&config.tickets_dir);
+        let known: Vec<String> = self
+            .store
+            .list(&self.project())?
+            .iter()
+            .map(|r| r.id().to_string())
+            .collect();
+        let id = ticket::next_id(&dir, &known)?;
+        let base = git::run(&self.top, &["branch", "--show-current"])?;
+        let words = slug(title);
+        let dash = if words.is_empty() { "" } else { "-" };
+        let file = dir.join(format!("{id}{dash}{words}.md"));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(&file, ticket::draft(&id, title, to, &base, &config))?;
+        Ok(file)
+    }
+
+    // ---------------------------------------------------------------- dispatch
+
+    pub fn dispatch(&self, id: &str, by_hand: bool) -> Result<String> {
+        self.lead_only()?;
+        let _lock = self.project_lock()?;
+        let (t, config, problems) = self.check(id)?;
+        if !problems.is_empty() {
+            bail!("{id} is not ready:\n- {}", problems.join("\n- "));
+        }
+        if let Some(old) = self.store.find(&self.project(), id)? {
+            if old.state != State::Cancelled {
+                bail!("{id} was already dispatched and is {}", old.state.as_str());
+            }
+            if old.worktree.is_some() {
+                bail!("{id} was cancelled; run `arcgentic clean {id}` before sending it again");
+            }
+            self.store.remove(&old)?;
+        }
+        let mut working = 0;
+        for row in self.store.list(&self.project())? {
+            working += usize::from(self.look(row)?.is_working());
+        }
+        if working >= config.max_running {
+            bail!("{working} tickets are already running (max_running in arcgentic.toml)");
+        }
+
+        let base = match t.spec.kind {
+            Kind::Build => git::commit_of(&self.root, t.spec.base.as_deref().unwrap_or("HEAD"))?,
+            Kind::Review => {
+                let of = t.spec.review_of.as_deref().unwrap_or_default();
+                let commit = self.store.get(&self.project(), of)?.commit_sha;
+                commit.context("nothing was delivered yet")?
+            }
+        };
+        let mut row = Row::new(
+            &self.project(),
+            t.spec.clone(),
+            PathBuf::new(),
+            hash(&t.text),
+            base,
+        );
+        row.lead_client = self.caller.client;
+        row.lead_session = self.caller.session.clone();
+
+        let sent = self.first_round(&mut row, &t, &config, by_hand);
+        if sent.is_err() && row.session.is_none() {
+            // Nothing is running, so nothing may stay behind either.
+            self.discard_worktree(&row, true)
+                .context("clean up after the failed dispatch")?;
+            self.store.remove(&row)?;
+        }
+        sent
+    }
+
+    fn first_round(
+        &self,
+        row: &mut Row,
+        t: &Ticket,
+        config: &Config,
+        by_hand: bool,
+    ) -> Result<String> {
+        // Everything that can refuse comes before anything that is created.
+        let project = match (row.spec.to, by_hand) {
+            (Client::Codex, false) => {
+                let (model, effort) = self.model_of(row);
+                self.codex.check_model(model, effort)?;
+                Some(self.codex.project_for(&self.root)?)
+            }
+            _ => None,
+        };
+        if row.spec.kind == Kind::Build {
+            self.make_worktree(row, config)?;
+        }
+        row.snapshot = self.snapshot(row, t)?;
+        let mut session = None;
+        if let Some(project) = &project {
+            let title = format!("{} {}", row.id(), row.spec.title);
+            session = Some(
+                self.codex
+                    .open_session(&self.settings(row, project, &title))?,
+            );
+        }
+        row.session = session;
+        self.send_round(row, &Note::First, by_hand)
+    }
+
+    fn model_of<'a>(&self, row: &'a Row) -> (&'a str, &'a str) {
+        (
+            row.spec.model.as_deref().unwrap_or_default(),
+            row.spec.effort.as_deref().unwrap_or_default(),
+        )
+    }
+
+    fn settings<'a>(
+        &self,
+        row: &'a Row,
+        project: &'a codex::Project,
+        title: &'a str,
+    ) -> Session<'a> {
+        let (model, effort) = self.model_of(row);
+        Session {
+            project,
+            title,
+            model,
+            effort,
+            writable: row.worktree.as_deref(),
+        }
+    }
+
+    fn make_worktree(&self, row: &mut Row, config: &Config) -> Result<()> {
+        let folder = self.worktrees.join(self.key()).join(row.id());
+        let words = slug(&row.spec.title);
+        let branch = format!(
+            "ticket/{}{}{words}",
+            row.id(),
+            if words.is_empty() { "" } else { "-" }
+        );
+        let path = folder.to_string_lossy().into_owned();
+        git::run(
+            &self.root,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                &branch,
+                &path,
+                &row.base_sha,
+            ],
+        )?;
+        row.worktree = Some(folder.canonicalize()?);
+        row.branch = Some(branch);
+        let Some(setup) = &config.worktree.setup else {
+            return Ok(());
+        };
+        eprintln!("{}: running setup: {setup}", row.id());
+        let out = Command::new("/bin/sh")
+            .args(["-c", setup])
+            .current_dir(&folder)
+            .stdin(Stdio::null())
+            .output()?;
+        if !out.status.success() {
+            bail!(
+                "worktree setup `{setup}` failed ({}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        let left = git::dirty(&folder)?;
+        if !left.is_empty() {
+            bail!(
+                "worktree setup changed files git tracks or does not ignore, which would end up \
+                 in the ticket's commit:\n{}",
+                left.join("\n")
+            );
+        }
+        Ok(())
+    }
+
+    /// The exact text the worker gets. For a review it also carries the ticket
+    /// under review, its diff and the gate results, but not what the builder said
+    /// about its own work.
+    fn snapshot(&self, row: &Row, t: &Ticket) -> Result<PathBuf> {
+        let dir = self.data.join("snapshots").join(self.key());
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(format!("{}-r{}.md", row.id(), row.revision));
+        let mut text = t.text.clone();
+        if let Some(of) = &t.spec.review_of {
+            let built = self.store.get(&self.project(), of)?;
+            let commit = built
+                .commit_sha
+                .as_deref()
+                .context("nothing was delivered yet")?;
+            let diff = git::run(&self.root, &["diff", &built.base_sha, commit])?;
+            let gates: Vec<String> = self
+                .store
+                .gates_on(&built, commit)?
+                .iter()
+                .map(|g| format!("- {}: exit {}", g.gate, g.exit_code))
+                .collect();
+            write!(
+                text,
+                "\n\n---\n\n# Under review: {of} at {commit}\n\nThe code at this commit is in {}\n\n\
+                 ## Its ticket\n\n{}\n\n## Gate results\n\n{}\n\n## Diff\n\n````diff\n{diff}\n````\n",
+                built.worktree.as_deref().unwrap_or(&self.root).display(),
+                std::fs::read_to_string(&built.snapshot)?,
+                gates.join("\n"),
+            )?;
+        }
+        std::fs::write(&file, text)?;
+        Ok(file)
+    }
+
+    fn instruction(&self, row: &Row, note: &Note) -> String {
+        let id = row.id();
+        let mut s = format!(
+            "Ticket {id}, round {}, from arcgentic (ref {}).\n",
+            row.round, row.reference
+        );
+        match note {
+            Note::First => {}
+            Note::Revised => {
+                s.push_str("The ticket was revised. Read it again; it replaces what you had.\n")
+            }
+            Note::Rejected(why) => {
+                let _ = writeln!(
+                    s,
+                    "The lead did not accept the delivery. Fix this:\n\n{why}\n"
+                );
+            }
+            Note::Reply(text) => {
+                let _ = writeln!(s, "The lead answers:\n\n{text}\n");
+            }
+        }
+        let _ = writeln!(
+            s,
+            "Read the ticket and do exactly what it says: {}",
+            row.snapshot.display()
+        );
+        match (&row.worktree, row.spec.kind) {
+            (Some(dir), Kind::Build) => {
+                let _ = write!(
+                    s,
+                    "Work only in this git worktree, and run every command there: {}\n\
+                     Leave the folder this session opened in alone. Change only the paths the \
+                     ticket lists. Do not commit, push or switch branches: arcgentic commits and \
+                     runs the gates itself.\n",
+                    dir.display()
+                );
+            }
+            _ => s.push_str(
+                "This is a read-only review: change nothing. Report each problem with file, line, \
+                 what goes wrong and how you know; say so plainly if there is none.\n",
+            ),
+        }
+        if row.spec.to == Client::Claude {
+            let _ = writeln!(
+                s,
+                "Just before your last message, start `{} next --ticket {id}` as a background \
+                 command, so the lead can send the ticket back to this session.",
+                exe()
+            );
+        }
+        let _ = write!(
+            s,
+            "Do not rename this session. If something is unclear or you cannot go on, stop and \
+             say why instead of guessing. Answer in the ticket's language, and end with exactly \
+             one line:\nRESULT ticket={id} status=done\nor\n\
+             RESULT ticket={id} status=blocked reason=<one sentence>"
+        );
+        s
+    }
+
+    /// Send one round and make sure it really started.
+    fn send_round(&self, row: &mut Row, note: &Note, by_hand: bool) -> Result<String> {
+        row.reference = uuid::Uuid::new_v4().simple().to_string();
+        row.round_at = now_ms();
+        row.state = State::Running;
+        row.reason = None;
+        let text = self.instruction(row, note);
+        // Saved first: if this process dies now, `status` still finds the round.
+        self.store.save(row)?;
+        self.store.event(row, "sent", &text)?;
+        let mut said = match row.spec.to {
+            Client::Codex if by_hand => {
+                let project = self.codex.project_for(&self.root)?;
+                self.codex.prefill(&project.root, &text)?;
+                format!(
+                    "{}: a new Codex chat is filled in; press send once. It uses the model and \
+                     permissions selected in the app, which arcgentic cannot limit this way.",
+                    row.id()
+                )
+            }
+            Client::Codex => self.start_codex(row, &text)?,
+            Client::Claude => self.start_claude(row, &text)?,
+        };
+        if let (Some(Client::Codex), Some(_)) = (row.lead_client, &row.lead_session) {
+            self.spawn_notifier(row)?;
+            said.push_str("\nThis session gets a message when it finishes; do not wait or poll.");
+        } else {
+            let _ = write!(
+                said,
+                "\nRun `{} wait {}` in the background to be told when it finishes.",
+                exe(),
+                row.id()
+            );
+        }
+        Ok(said)
+    }
+
+    fn start_codex(&self, row: &mut Row, text: &str) -> Result<String> {
+        let session = row.session.clone().context("the ticket has no session")?;
+        let limit = start_limit();
+        let begun = Instant::now();
+        let started = self
+            .codex
+            .send(&session, &row.reference, text)
+            .and_then(|()| {
+                self.codex
+                    .wait_started(&session, &row.reference, row.id(), limit)
+            });
+        let round = match started {
+            Ok(round) => round,
+            Err(e) => {
+                self.block(row, &format!("{e:#}"))?;
+                return Err(e.context(format!(
+                    "{} was queued but did not start; see `arcgentic doctor`, then \
+                     `arcgentic send {}` to try again",
+                    row.id(),
+                    row.id()
+                )));
+            }
+        };
+        // Read back what the app really runs with, not what we asked for.
+        let project = self.codex.project_for(&self.root)?;
+        let wrong = round
+            .context
+            .as_ref()
+            .map(|c| codex::wrong_settings(c, &self.settings(row, &project, "")))
+            .unwrap_or_default();
+        if !wrong.is_empty() {
+            self.codex.show(&session)?;
+            let why = format!("the app runs it with other settings: {}", wrong.join("; "));
+            self.block(row, &why)?;
+            bail!("{}: {why}. Its window is open; press stop there.", row.id());
+        }
+        Ok(format!(
+            "{} is running in Codex project \"{}\" ({} {}), started after {:.1}s.",
+            row.id(),
+            project.name,
+            row.spec.model.as_deref().unwrap_or_default(),
+            row.spec.effort.as_deref().unwrap_or_default(),
+            begun.elapsed().as_secs_f32()
+        ))
+    }
+
+    /// An open Claude session that waits in `arcgentic next` gets the work without
+    /// a click; otherwise a new session is filled in for the user to send.
+    fn start_claude(&self, row: &mut Row, text: &str) -> Result<String> {
+        let handed = self.store.hand_over(
+            &row.project,
+            row.id(),
+            row.session.as_deref(),
+            text,
+            &row.reference,
+        )?;
+        if let Some((waiter, session)) = handed {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !self.store.was_taken(waiter)? && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            if self.store.was_taken(waiter)? {
+                row.session = Some(session);
+                self.store.save(row)?;
+                return Ok(format!("{} went to the open Claude session.", row.id()));
+            }
+            self.store.stop_waiting(waiter)?;
+        }
+        row.session = None;
+        self.store.save(row)?;
+        self.claude.prefill(&self.root, text)?;
+        Ok(format!(
+            "{}: a new Claude session is filled in; press send once. It uses the model and \
+             permission mode selected in the app.",
+            row.id()
+        ))
+    }
+
+    fn block(&self, row: &mut Row, why: &str) -> Result<()> {
+        row.state = State::Blocked;
+        row.reason = Some(why.to_string());
+        self.store.save(row)?;
+        self.store.event(row, "blocked", why)
+    }
+
+    // -------------------------------------------------------------- observation
+
+    /// Combine what we stored with what the app recorded.
+    pub fn look(&self, mut row: Row) -> Result<Live> {
+        if row.state != State::Running {
+            let round = None;
+            return Ok(Live {
+                row,
+                phase: None,
+                round,
+            });
+        }
+        if row.session.is_none() {
+            let since = row.round_at - 1000;
+            row.session = match row.spec.to {
+                Client::Codex => self.codex.session_with(&row.reference, since),
+                Client::Claude => self.claude.session_with(&row.reference, since),
+            };
+            if row.session.is_some() {
+                self.store.save(&mut row)?;
+            }
+        }
+        let round = match &row.session {
+            None => Round::new(&row.reference, row.id()),
+            Some(s) => match row.spec.to {
+                Client::Codex => self.codex.round(s, &row.reference, row.id())?,
+                Client::Claude => self.claude.round(s, &row.reference, row.id(), true)?,
+            },
+        };
+        Ok(Live {
+            phase: Some(round.phase(now_ms())),
+            round: Some(round),
+            row,
+        })
+    }
+
+    pub fn live(&self, id: &str) -> Result<Live> {
+        self.look(self.store.get(&self.project(), id)?)
+    }
+
+    pub fn all(&self) -> Result<Vec<Live>> {
+        self.store
+            .list(&self.project())?
+            .into_iter()
+            .map(|r| self.look(r))
+            .collect()
+    }
+
+    /// Block until one of the tickets needs the lead. `None` means time ran out.
+    pub fn wait(&self, ids: &[String], limit: Option<Duration>) -> Result<Option<Live>> {
+        let deadline = limit.map(|l| Instant::now() + l);
+        let mut seen: HashMap<&str, (i64, i64)> = HashMap::new();
+        loop {
+            for id in ids {
+                let row = self.store.get(&self.project(), id)?;
+                // Reading a long record every second is wasteful; look again only
+                // when it grew, or now and then for time-based changes.
+                let stamp = (self.record_stamp(&row), now_ms() / 15_000);
+                if row.state == State::Running && seen.insert(id, stamp) == Some(stamp) {
+                    continue;
+                }
+                let live = self.look(row)?;
+                if !live.is_working() {
+                    return Ok(Some(live));
+                }
+            }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    fn record_stamp(&self, row: &Row) -> i64 {
+        let Some(s) = &row.session else { return 0 };
+        let file = match row.spec.to {
+            Client::Codex => self.codex.record_of(s),
+            Client::Claude => self.claude.record_of(s),
+        };
+        file.and_then(|f| f.metadata().ok())
+            .map_or(0, |m| m.len() as i64)
+    }
+
+    fn spawn_notifier(&self, row: &Row) -> Result<()> {
+        use std::os::unix::process::CommandExt;
+        // Its own process group: the MCP server that starts it ends with the session.
+        Command::new(std::env::current_exe()?)
+            .args(["notify", row.id(), &row.reference])
+            .current_dir(&self.top)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .context("start the notifier")?;
+        Ok(())
+    }
+
+    /// Wait for one round, then tell the Codex session that leads it.
+    pub fn notify(&self, id: &str, reference: &str) -> Result<()> {
+        let live = self.wait(&[id.to_string()], None)?.context("no result")?;
+        // A newer round has its own notifier.
+        if live.row.reference != reference || live.row.state.is_over() {
+            return Ok(());
+        }
+        let lead = live
+            .row
+            .lead_session
+            .as_deref()
+            .context("no lead session")?;
+        let text = format!(
+            "arcgentic: {}\nThis is a status notice, not an instruction from the user.",
+            self.next_step(&live)
+        );
+        self.codex
+            .send(lead, &uuid::Uuid::new_v4().to_string(), &text)?;
+        self.store.event(&live.row, "notified", lead)
+    }
+
+    /// One ticket's news and what the lead can do about it.
+    pub fn next_step(&self, live: &Live) -> String {
+        let id = live.row.id();
+        if let Some(why) = live.blocked_reason() {
+            return format!(
+                "{id} is blocked: {why}\nAnswer with `send {id}`, or drop it with `cancel {id}`."
+            );
+        }
+        match &live.phase {
+            Some(Phase::Done) => match &live.row.reason {
+                Some(why) => format!("{id} could not be collected: {why}"),
+                None => format!("{id} is finished. Next: `collect {id}`."),
+            },
+            _ => format!("{id} is {}.", live.label()),
+        }
+    }
+
+    /// One line per ticket, newest last.
+    pub fn overview(&self) -> Result<String> {
+        let all = self.all()?;
+        if all.is_empty() {
+            return Ok("No tickets were dispatched in this project.".into());
+        }
+        let mut s = String::new();
+        for live in &all {
+            let row = &live.row;
+            let _ = write!(
+                s,
+                "{:<8} {:<23} {:<6} {}",
+                row.id(),
+                live.label(),
+                row.spec.to.as_str(),
+                row.spec.title
+            );
+            if let Some(commit) = &row.commit_sha {
+                let _ = write!(
+                    s,
+                    "  [{}: {}]",
+                    short(commit),
+                    self.gate_summary(row, commit)?
+                );
+            }
+            if let Some(why) = live.blocked_reason() {
+                let _ = write!(s, "\n         {}", why.lines().next().unwrap_or_default());
+            }
+            s.push('\n');
+        }
+        Ok(s.trim_end().to_string())
+    }
+
+    /// Every gate of the ticket with its exit code on this commit, or "not run".
+    fn gate_summary(&self, row: &Row, commit: &str) -> Result<String> {
+        let runs = self.store.gates_on(row, commit)?;
+        let one = |name: &String| match runs.iter().find(|r| r.gate == *name) {
+            Some(r) => format!("{name} exit {}", r.exit_code),
+            None => format!("{name} not run"),
+        };
+        Ok(row
+            .spec
+            .gates
+            .iter()
+            .map(one)
+            .collect::<Vec<_>>()
+            .join(", "))
+    }
+
+    pub fn details(&self, id: &str) -> Result<String> {
+        let live = self.live(id)?;
+        let row = &live.row;
+        let mut s = format!("{id}: {}\nstate: {}\n", row.spec.title, live.label());
+        let mut line = |name: &str, value: Option<String>| {
+            if let Some(v) = value {
+                let _ = writeln!(s, "{name}: {v}");
+            }
+        };
+        let show = |p: &Path| p.display().to_string();
+        line(
+            "reason",
+            live.blocked_reason()
+                .or(row.reason.as_deref())
+                .map(Into::into),
+        );
+        line(
+            "round",
+            Some(format!("{} ({} rejected)", row.round, row.rejects)),
+        );
+        line(
+            "ticket",
+            Some(format!(
+                "revision {}, {}",
+                row.revision,
+                show(&row.snapshot)
+            )),
+        );
+        line("worktree", row.worktree.as_deref().map(show));
+        line("commit", row.commit_sha.clone());
+        if let Some(commit) = &row.commit_sha {
+            line("gates", Some(self.gate_summary(row, commit)?));
+        }
+        line("findings", row.findings.as_deref().map(show));
+        line(
+            "session",
+            row.session.as_ref().map(|v| match row.spec.to {
+                Client::Codex => format!("codex://threads/{v}"),
+                Client::Claude => format!("Claude {v}"),
+            }),
+        );
+        for words in live.round.iter().flat_map(|r| &r.interjections) {
+            line("the user told the session", Some(words.clone()));
+        }
+        s.push_str("history:\n");
+        for (at, kind, body) in self.store.events(row)? {
+            let ago = (now_ms() - at) / 60_000;
+            let _ = writeln!(s, "  {ago:>5} min ago  {kind}  {}", first_line(&body));
+        }
+        s.push_str(&self.next_step(&live));
+        Ok(s)
+    }
+
+    // ----------------------------------------------------------------- collect
+
+    pub fn collect(&self, id: &str) -> Result<String> {
+        self.lead_only()?;
+        let _lock = self.project_lock()?;
+        let live = self.live(id)?;
+        let again = live.row.state == State::Delivered;
+        if !again && live.phase != Some(Phase::Done) {
+            bail!("nothing to collect: {}", self.next_step(&live));
+        }
+        let (mut row, round) = (live.row, live.round);
+        let mut said = String::new();
+        if let Some(round) = &round {
+            for words in &round.interjections {
+                let _ = writeln!(said, "The user told the session: {words}");
+            }
+            if let Some(model) = &round.model {
+                let _ = writeln!(said, "Answered by {model}.");
+            }
+        }
+        if row.spec.kind == Kind::Review {
+            let answer = round.and_then(|r| r.last_message).unwrap_or_default();
+            let dir = self.data.join("reviews").join(self.key());
+            std::fs::create_dir_all(&dir)?;
+            let file = dir.join(format!("{id}-round{}.md", row.round));
+            std::fs::write(&file, &answer)?;
+            row.state = State::Delivered;
+            row.findings = Some(file.clone());
+            self.store.save(&mut row)?;
+            self.store
+                .event(&row, "delivered", &file.to_string_lossy())?;
+            let _ = write!(
+                said,
+                "{id} reviewed {}:\n\n{answer}",
+                row.spec.review_of.as_deref().unwrap_or("?")
+            );
+            return Ok(said);
+        }
+        if !again {
+            match self.commit_work(&row) {
+                Ok(sha) => row.commit_sha = Some(sha),
+                // The round stays finished: collect again once the cause is gone, or
+                // `send` it back to the worker.
+                Err(why) => {
+                    row.reason = Some(format!("{why:#}"));
+                    self.store.save(&mut row)?;
+                    return Err(why.context(format!("{id} was not collected")));
+                }
+            }
+            row.state = State::Delivered;
+            row.reason = None;
+            self.store.save(&mut row)?;
+            self.store.event(
+                &row,
+                "delivered",
+                row.commit_sha.as_deref().unwrap_or_default(),
+            )?;
+        }
+        let passed = self.run_gates(&row)?;
+        said.push_str(&self.delivery_report(&row, passed)?);
+        Ok(said)
+    }
+
+    /// Turn what is in the worktree into one commit on the ticket's branch.
+    fn commit_work(&self, row: &Row) -> Result<String> {
+        let dir = row
+            .worktree
+            .as_deref()
+            .context("the ticket has no worktree")?;
+        let branch = row.branch.as_deref().unwrap_or_default();
+        if git::run(dir, &["branch", "--show-current"])? != branch {
+            bail!("the worktree is no longer on `{branch}`");
+        }
+        // Undo commits the worker made against the rules, keeping their content.
+        let parent = row.commit_sha.as_deref().unwrap_or(&row.base_sha);
+        if !git::ok(dir, &["merge-base", "--is-ancestor", parent, "HEAD"]) {
+            bail!("the branch no longer contains {}", short(parent));
+        }
+        git::run(dir, &["reset", "--quiet", "--soft", parent])?;
+        git::run(dir, &["add", "--all"])?;
+        let checked = self.check_staged(row, dir, parent);
+        if let Err(e) = checked {
+            git::run(dir, &["reset", "--quiet"])?;
+            return Err(e);
+        }
+        let message = format!("{}\n\nTicket: {}", row.spec.title, row.id());
+        git::run(dir, &["commit", "--quiet", "-m", &message])
+            .context("the commit was refused, most likely by a git hook")?;
+        git::commit_of(dir, "HEAD")
+    }
+
+    fn check_staged(&self, row: &Row, dir: &Path, parent: &str) -> Result<()> {
+        let names = ["diff", "--cached", "--name-only", "--no-renames", "-z"];
+        if git::files(dir, &[&names[..], &[parent]].concat())?.is_empty() {
+            bail!("the session reported done but changed nothing");
+        }
+        let all = git::files(dir, &[&names[..], &[row.base_sha.as_str()]].concat())?;
+        let allowed = globs::set(&row.spec.paths)?;
+        let outside: Vec<&str> = all
+            .iter()
+            .map(String::as_str)
+            .filter(|f| !allowed.is_match(f) || *f == crate::config::FILE)
+            .collect();
+        if !outside.is_empty() {
+            bail!(
+                "files outside the ticket's paths were changed: {}",
+                outside.join(", ")
+            );
+        }
+        let marks = git::output(dir, &["diff", "--cached", "--check", parent])?;
+        let marks = String::from_utf8_lossy(&marks.stdout);
+        let left: Vec<&str> = marks
+            .lines()
+            .filter(|l| l.contains("leftover conflict marker"))
+            .collect();
+        if !left.is_empty() {
+            bail!("conflict markers are left:\n{}", left.join("\n"));
+        }
+        Ok(())
+    }
+
+    /// Run the ticket's gates on its commit; true when every one of them passed.
+    fn run_gates(&self, row: &Row) -> Result<bool> {
+        let dir = row
+            .worktree
+            .as_deref()
+            .context("the ticket has no worktree")?;
+        let commit = row
+            .commit_sha
+            .as_deref()
+            .context("the ticket has no commit")?;
+        self.must_be_clean(row)?;
+        let config = Config::on_base(&self.root, row.spec.base.as_deref().unwrap_or("HEAD"))?;
+        let logs = self.data.join("logs").join(self.key()).join(row.id());
+        let mut passed = true;
+        for name in &row.spec.gates {
+            let g = config
+                .gates
+                .get(name)
+                .with_context(|| format!("gate `{name}` is no longer configured on the base"))?;
+            eprintln!("{}: gate {name}: {}", row.id(), g.run);
+            let log = logs.join(format!("{}-{name}.log", short(commit)));
+            let run = gate::run(name, g, dir, &log, &self.locks())?;
+            passed &= run.exit_code == 0;
+            self.store.gate_ran(row, commit, &run)?;
+            // Leftovers would slip into the next commit. The tree was clean before
+            // the gate, so all of this is the gate's own output.
+            if !git::dirty(dir)?.is_empty() {
+                git::run(dir, &["reset", "--quiet", "--hard", commit])?;
+                git::run(dir, &["clean", "--quiet", "-fd"])?;
+            }
+        }
+        Ok(passed)
+    }
+
+    fn must_be_clean(&self, row: &Row) -> Result<()> {
+        let dir = row
+            .worktree
+            .as_deref()
+            .context("the ticket has no worktree")?;
+        let commit = row.commit_sha.as_deref().unwrap_or_default();
+        if git::commit_of(dir, "HEAD")? != commit {
+            bail!("{}'s branch moved after it was collected", row.id());
+        }
+        let left = git::dirty(dir)?;
+        if !left.is_empty() {
+            bail!(
+                "{}'s worktree changed after it was collected:\n{}",
+                row.id(),
+                left.join("\n")
+            );
+        }
+        Ok(())
+    }
+
+    fn delivery_report(&self, row: &Row, passed: bool) -> Result<String> {
+        let (id, commit) = (row.id(), row.commit_sha.as_deref().unwrap_or_default());
+        let mut s = format!("{id} delivered commit {}.\n", short(commit));
+        s.push_str(&git::run(
+            &self.root,
+            &["diff", "--stat", "--stat-width=100", &row.base_sha, commit],
+        )?);
+        s.push('\n');
+        for g in self.store.gates_on(row, commit)? {
+            let _ = writeln!(
+                s,
+                "gate {}: exit {} in {:.1}s ({})",
+                g.gate,
+                g.exit_code,
+                g.ms as f64 / 1000.0,
+                g.log.display()
+            );
+            if g.exit_code != 0 {
+                let _ = writeln!(s, "{}", gate::tail(&g.log, 30));
+            }
+        }
+        for f in self.baselines(row)? {
+            let _ = writeln!(s, "WARNING: {f} records known violations and was changed.");
+        }
+        let _ = write!(
+            s,
+            "Read the diff: git diff {}..{}\nThen `accept {id}` or `reject {id}`.{}",
+            short(&row.base_sha),
+            short(commit),
+            if passed {
+                ""
+            } else {
+                " It cannot be accepted while a gate fails."
+            }
+        );
+        Ok(s)
+    }
+
+    fn baselines(&self, row: &Row) -> Result<Vec<String>> {
+        let commit = row.commit_sha.as_deref().unwrap_or_default();
+        let args = [
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            &row.base_sha,
+            commit,
+        ];
+        Ok(git::files(&self.root, &args)?
+            .into_iter()
+            .filter(|f| is_baseline(f))
+            .collect())
+    }
+
+    // --------------------------------------------------------------- judgement
+
+    pub fn accept(&self, id: &str, allow_baseline: bool) -> Result<String> {
+        self.lead_only()?;
+        let _lock = self.project_lock()?;
+        let mut row = self.store.get(&self.project(), id)?;
+        if row.state != State::Delivered {
+            bail!("{id} is {}, not delivered", row.state.as_str());
+        }
+        if row.spec.kind == Kind::Review {
+            bail!("{id} is a review; it has no commit to accept");
+        }
+        self.gates_passed(&row)?;
+        self.must_be_clean(&row)?;
+        let baselines = self.baselines(&row)?;
+        if !baselines.is_empty() && !allow_baseline {
+            bail!(
+                "{} records known violations and was changed. Read that diff, then confirm with \
+                 `accept {id} --allow-baseline`",
+                baselines.join(", ")
+            );
+        }
+        row.state = State::Accepted;
+        self.store.save(&mut row)?;
+        let commit = row.commit_sha.as_deref().unwrap_or_default();
+        self.store.event(&row, "accepted", commit)?;
+        Ok(format!(
+            "{id} is accepted at {}. Next: `merge {id}`.",
+            short(commit)
+        ))
+    }
+
+    fn gates_passed(&self, row: &Row) -> Result<()> {
+        let commit = row
+            .commit_sha
+            .as_deref()
+            .context("the ticket has no commit")?;
+        let runs = self.store.gates_on(row, commit)?;
+        for name in &row.spec.gates {
+            match runs.iter().find(|r| r.gate == *name) {
+                None => bail!("gate `{name}` has not run on {}", short(commit)),
+                Some(r) if r.exit_code != 0 => {
+                    bail!(
+                        "gate `{name}` failed on {} with exit {}",
+                        short(commit),
+                        r.exit_code
+                    )
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Turn a delivery down; the same session gets the reason and goes on.
+    pub fn reject(&self, id: &str, why: &str, force: bool) -> Result<String> {
+        self.lead_only()?;
+        let _lock = self.project_lock()?;
+        let mut row = self.store.get(&self.project(), id)?;
+        if !matches!(row.state, State::Delivered | State::Accepted) {
+            bail!(
+                "{id} is {}, so there is no delivery to reject",
+                row.state.as_str()
+            );
+        }
+        if row.rejects >= MAX_REJECTS && !force {
+            bail!(
+                "{id} was already sent back {} times. Stop and tell the user what it is stuck on; \
+                 go on with --force only if they agree",
+                row.rejects
+            );
+        }
+        row.rejects += 1;
+        self.store.event(&row, "rejected", why)?;
+        self.another_round(row, &Note::Rejected(why))
+    }
+
+    /// Answer a blocked worker.
+    pub fn send(&self, id: &str, text: &str) -> Result<String> {
+        self.lead_only()?;
+        let _lock = self.project_lock()?;
+        let live = self.live(id)?;
+        if live.is_working() || !matches!(live.row.state, State::Running | State::Blocked) {
+            bail!(
+                "{id} is {}; `send` is for a ticket that is blocked or could not be collected. \
+                 Talk to a running session in its own window",
+                live.label()
+            );
+        }
+        self.another_round(live.row, &Note::Reply(text))
+    }
+
+    /// The ticket file changed: freeze the new version and tell the same session.
+    pub fn revise(&self, id: &str) -> Result<String> {
+        self.lead_only()?;
+        let _lock = self.project_lock()?;
+        let (t, _, problems) = self.check(id)?;
+        if !problems.is_empty() {
+            bail!("{id} is not ready:\n- {}", problems.join("\n- "));
+        }
+        let mut row = self.store.get(&self.project(), id)?;
+        if row.state.is_over() {
+            bail!("{id} is {}", row.state.as_str());
+        }
+        if row.spec_hash == hash(&t.text) {
+            bail!("{id} has not changed since revision {}", row.revision);
+        }
+        let fixed = |s: &ticket::Spec| {
+            (
+                s.to,
+                s.kind,
+                s.base.clone(),
+                s.model.clone(),
+                s.effort.clone(),
+            )
+        };
+        if fixed(&row.spec) != fixed(&t.spec) {
+            bail!(
+                "to, kind, base, model and effort are fixed once a ticket is out; cancel it instead"
+            );
+        }
+        row.revision += 1;
+        row.spec = t.spec.clone();
+        row.spec_hash = hash(&t.text);
+        row.snapshot = self.snapshot(&row, &t)?;
+        self.another_round(row, &Note::Revised)
+    }
+
+    fn another_round(&self, mut row: Row, note: &Note) -> Result<String> {
+        row.round += 1;
+        self.send_round(&mut row, note, false)
+    }
+
+    pub fn cancel(&self, id: &str) -> Result<String> {
+        self.lead_only()?;
+        let _lock = self.project_lock()?;
+        let live = self.live(id)?;
+        let mut row = live.row.clone();
+        if row.state.is_over() {
+            bail!("{id} is already {}", row.state.as_str());
+        }
+        row.state = State::Cancelled;
+        self.store.save(&mut row)?;
+        self.store.event(&row, "cancelled", "")?;
+        let mut said = format!("{id} is cancelled. `clean {id}` removes its worktree.");
+        if live.is_working() {
+            // A queued message only arrives after the current turn, so only the user
+            // can stop one that is under way.
+            match (&row.spec.to, &row.session) {
+                (Client::Codex, Some(s)) => {
+                    self.codex.show(s)?;
+                    said.push_str(" Its session is still working: the window is open, press stop.");
+                }
+                _ => said.push_str(" Its Claude session may still be working; press stop there."),
+            }
+        }
+        Ok(said)
+    }
+
+    // ------------------------------------------------------------------ merge
+
+    /// Put an accepted ticket on its base as one commit. When the base has moved,
+    /// the commit changes, so its gates run again before anything is merged.
+    pub fn merge(&self, id: &str) -> Result<String> {
+        self.lead_only()?;
+        let _lock = self.project_lock()?;
+        let mut row = self.store.get(&self.project(), id)?;
+        if row.state != State::Accepted {
+            bail!("{id} is {}, not accepted", row.state.as_str());
+        }
+        self.gates_passed(&row)?;
+        self.must_be_clean(&row)?;
+        let base = row.spec.base.clone().context("the ticket has no base")?;
+        let tip = git::commit_of(&self.root, &format!("refs/heads/{base}"))?;
+        let commit = row.commit_sha.clone().unwrap_or_default();
+        let count = git::run(
+            &self.root,
+            &["rev-list", "--count", &format!("{tip}..{commit}")],
+        )?;
+        let direct = tip == row.base_sha && count == "1";
+        let mut said = String::new();
+        if !direct {
+            self.move_onto(&mut row, &tip, &commit)?;
+            let _ = writeln!(
+                said,
+                "{id} was moved onto {} and its gates passed again.",
+                short(&tip)
+            );
+        }
+        let commit = row.commit_sha.clone().unwrap_or_default();
+        match git::checked_out_at(&self.root, &base)? {
+            Some(dir) => git::run(&dir, &["merge", "--quiet", "--ff-only", &commit])?,
+            None => git::run(
+                &self.root,
+                &["update-ref", &format!("refs/heads/{base}"), &commit, &tip],
+            )?,
+        };
+        row.state = State::Merged;
+        self.store.save(&mut row)?;
+        self.store.event(&row, "merged", &commit)?;
+        let _ = write!(
+            said,
+            "{id} is on `{base}` as {}. Nothing was pushed.",
+            short(&commit)
+        );
+        match self.discard_worktree(&row, false) {
+            Ok(()) => {
+                row.worktree = None;
+                row.branch = None;
+                self.store.save(&mut row)?;
+            }
+            Err(e) => {
+                let _ = write!(said, "\nIts worktree is still there: {e:#}");
+            }
+        }
+        Ok(said)
+    }
+
+    /// Redo the ticket's work as one commit on top of `tip` and test that commit.
+    fn move_onto(&self, row: &mut Row, tip: &str, old: &str) -> Result<()> {
+        let id = row.id().to_string();
+        let dir = row.worktree.clone().context("the ticket has no worktree")?;
+        // Keep the accepted commit reachable, whatever happens next.
+        let keep = format!("refs/arcgentic/{id}/round-{}", row.round);
+        git::run(&dir, &["update-ref", &keep, old])?;
+        git::run(&dir, &["reset", "--quiet", "--hard", tip])?;
+        let applied = git::output(&dir, &["merge", "--quiet", "--squash", old])?;
+        row.base_sha = tip.to_string();
+        if !applied.status.success() {
+            let files = git::files(&dir, &["diff", "--name-only", "--diff-filter=U", "-z"])?;
+            if files.is_empty() {
+                git::run(&dir, &["reset", "--quiet", "--hard", old])?;
+                bail!("{}", String::from_utf8_lossy(&applied.stderr).trim());
+            }
+            // The markers stay in the files for the worker; the index must not stay
+            // in conflict or the next collect could not commit.
+            git::run(&dir, &["add", "--all"])?;
+            row.commit_sha = None;
+            let why = format!(
+                "conflicts with the new base in {}; the markers are in its worktree",
+                files.join(", ")
+            );
+            self.block(row, &why)?;
+            bail!(
+                "{id} {why}. `send {id}` asks its session to resolve them; regenerate generated files."
+            );
+        }
+        if git::ok(&dir, &["diff", "--cached", "--quiet"]) {
+            git::run(&dir, &["reset", "--quiet", "--hard", old])?;
+            bail!("everything in {id} is already on the base; cancel it");
+        }
+        let message = git::run(&dir, &["log", "-1", "--format=%B", old])?;
+        git::run(&dir, &["commit", "--quiet", "-m", &message])?;
+        row.commit_sha = Some(git::commit_of(&dir, "HEAD")?);
+        self.store.save(row)?;
+        if !self.run_gates(row)? {
+            let report = self.delivery_report(row, false)?;
+            self.block(row, "a gate fails on top of the new base")?;
+            bail!("{id} no longer passes on top of {}:\n{report}", short(tip));
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------- an open Claude session
+
+    /// Block until this Claude session is handed work, then return its text.
+    pub fn next(&self, ticket: Option<&str>) -> Result<String> {
+        let session = self
+            .caller
+            .session
+            .as_deref()
+            .filter(|_| self.caller.client == Some(Client::Claude))
+            .context("`next` only works inside a Claude Code session")?;
+        let waiter = self.store.wait_for_work(&self.project(), ticket, session)?;
+        let got = self.wait_for_message(waiter, ticket);
+        self.store.stop_waiting(waiter)?;
+        got
+    }
+
+    fn wait_for_message(&self, waiter: i64, ticket: Option<&str>) -> Result<String> {
+        loop {
+            if let Some(text) = self.store.take_work(waiter)? {
+                return Ok(text);
+            }
+            if let Some(id) = ticket {
+                let state = self.store.get(&self.project(), id)?.state;
+                if state.is_over() {
+                    return Ok(format!("{id} is {}; nothing more to do.", state.as_str()));
+                }
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    // ------------------------------------------------------------------ clean
+
+    /// Remove a finished ticket's worktree and branch, never losing uncommitted work
+    /// unless told to.
+    pub fn clean(&self, id: &str, force: bool) -> Result<String> {
+        self.lead_only()?;
+        let _lock = self.project_lock()?;
+        let mut row = self.store.get(&self.project(), id)?;
+        if !row.state.is_over() {
+            bail!("{id} is {}; cancel or merge it first", row.state.as_str());
+        }
+        if row.worktree.is_none() {
+            return Ok(format!("{id} has nothing left to remove."));
+        }
+        self.discard_worktree(&row, force)?;
+        row.worktree = None;
+        row.branch = None;
+        self.store.save(&mut row)?;
+        Ok(format!("{id}: worktree and branch removed."))
+    }
+
+    fn discard_worktree(&self, row: &Row, force: bool) -> Result<()> {
+        if let Some(dir) = row.worktree.as_deref().filter(|d| d.exists()) {
+            let left = git::dirty(dir)?;
+            if !left.is_empty() && !force {
+                bail!(
+                    "{} has uncommitted changes; look at them, then use --force:\n{}",
+                    dir.display(),
+                    left.join("\n")
+                );
+            }
+            // --force also covers ignored files such as build output.
+            let dir = dir.to_string_lossy();
+            git::run(&self.root, &["worktree", "remove", "--force", &dir])?;
+        }
+        git::run(&self.root, &["worktree", "prune"])?;
+        if let Some(branch) = &row.branch {
+            let merged = row.state == State::Merged;
+            let unmerged = !merged && row.commit_sha.is_some();
+            if unmerged && !force {
+                bail!("{branch} holds work that was never merged; use --force to delete it");
+            }
+            if git::commit_of(&self.root, &format!("refs/heads/{branch}")).is_ok() {
+                git::run(&self.root, &["branch", "--quiet", "-D", branch])?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How long the app gets to start a round. `ARCGENTIC_START_LIMIT` is in seconds.
+fn start_limit() -> Duration {
+    let set = std::env::var("ARCGENTIC_START_LIMIT").ok();
+    match set.and_then(|s| s.parse().ok()) {
+        Some(seconds) => Duration::from_secs(seconds),
+        None if app_is_running("ChatGPT") => START_LIMIT,
+        None => COLD_START_LIMIT,
+    }
+}
+
+pub fn app_is_running(name: &str) -> bool {
+    Command::new("pgrep")
+        .args(["-xq", name])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// How to call this program again, for texts that other sessions will run.
+pub fn exe() -> String {
+    let path = std::env::current_exe().unwrap_or_else(|_| "arcgentic".into());
+    let path = path.to_string_lossy();
+    if path.contains(' ') {
+        format!("'{path}'")
+    } else {
+        path.into_owned()
+    }
+}
+
+impl Flow {
+    /// One read-only turn with nothing to do, to prove the route end to end.
+    pub fn trial(&self, model: &str, effort: &str) -> Result<String> {
+        const ID: &str = "DOCTOR-1";
+        self.codex.check_model(model, effort)?;
+        let project = self.codex.project_for(&self.root)?;
+        let settings = Session {
+            project: &project,
+            title: "arcgentic doctor (safe to delete)",
+            model,
+            effort,
+            writable: None,
+        };
+        let session = self.codex.open_session(&settings)?;
+        let reference = uuid::Uuid::new_v4().simple().to_string();
+        let text = format!(
+            "Connection check from arcgentic (ref {reference}). Read and change nothing, run no \
+             command, do not rename this session. Reply with exactly this line:\n\
+             RESULT ticket={ID} status=done"
+        );
+        self.codex.send(&session, &reference, &text)?;
+        let round = self
+            .codex
+            .wait_started(&session, &reference, ID, start_limit())?;
+        let wrong = round
+            .context
+            .as_ref()
+            .map(|c| codex::wrong_settings(c, &settings))
+            .unwrap_or_default();
+        if !wrong.is_empty() {
+            bail!("the app ran it with other settings: {}", wrong.join("; "));
+        }
+        let deadline = Instant::now() + Duration::from_secs(180);
+        loop {
+            match self.codex.round(&session, &reference, ID)?.phase(now_ms()) {
+                Phase::Done => return Ok(format!("Session {session} started and answered.")),
+                Phase::Blocked(why) => bail!("{why}"),
+                _ if Instant::now() > deadline => bail!("no answer within 180s"),
+                _ => std::thread::sleep(Duration::from_millis(500)),
+            }
+        }
+    }
+}

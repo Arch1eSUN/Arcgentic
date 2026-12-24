@@ -39,3 +39,6 @@ references/
 
 # Agensi upload artifact (rebuilt from packaging/agensi/arcgentic/)
 packaging/agensi/dist/
+
+# Rust build output
+/target/

@@ -1,0 +1,362 @@
+//! arcgentic: one lead session splits the work into tickets; visible sessions in
+//! the desktop apps do them; this program carries, commits, tests and merges.
+
+mod claude;
+mod codex;
+mod config;
+mod doctor;
+mod flow;
+mod gate;
+mod git;
+mod globs;
+mod lock;
+mod round;
+mod store;
+mod ticket;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Parser, Subcommand};
+
+use crate::flow::{Caller, Flow};
+use crate::store::Store;
+use crate::ticket::Client;
+
+#[derive(Parser)]
+#[command(name = "arcgentic", version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Ticket files
+    #[command(subcommand)]
+    Ticket(TicketCmd),
+    /// Send a ticket to a visible session in its own worktree
+    Dispatch {
+        id: String,
+        /// Fill in a new chat for the user to send, when the automatic route is broken
+        #[arg(long)]
+        by_hand: bool,
+    },
+    /// Wait until one of these tickets needs you. Exit code: 0 finished, 3 blocked, 4 timed out
+    Wait {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
+    },
+    /// Where every ticket stands, or everything about one
+    Status { id: Option<String> },
+    /// Commit a finished ticket's work and run its gates on that commit
+    Collect { id: String },
+    /// Approve the delivered commit
+    Accept {
+        id: String,
+        /// The change to a file of known violations was read and is intended
+        #[arg(long)]
+        allow_baseline: bool,
+    },
+    /// Send a delivery back to the same session
+    Reject {
+        id: String,
+        #[command(flatten)]
+        text: Text,
+        /// The user agreed to more than two rejections
+        #[arg(long)]
+        force: bool,
+    },
+    /// Answer a blocked ticket
+    Send {
+        id: String,
+        #[command(flatten)]
+        text: Text,
+    },
+    /// The ticket file changed: send the new version to its session
+    Revise { id: String },
+    /// Stop following a ticket
+    Cancel { id: String },
+    /// Put an accepted ticket on its base branch
+    Merge { id: String },
+    /// Remove the worktree and branch of a merged or cancelled ticket
+    Clean {
+        id: String,
+        /// Also delete uncommitted or unmerged work
+        #[arg(long)]
+        force: bool,
+    },
+    /// Run one configured gate here, taking its lock
+    Gate { name: String },
+    /// Run a command while holding a machine-wide lock
+    Lock {
+        name: String,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Codex projects
+    #[command(subcommand)]
+    Project(ProjectCmd),
+    /// In a Claude session: wait to be handed a ticket, then print it
+    Next {
+        #[arg(long)]
+        ticket: Option<String>,
+    },
+    /// Check that the routes into both apps still work
+    Doctor {
+        /// Send one tiny Codex turn through the whole route
+        #[arg(long)]
+        live: bool,
+        #[arg(long, requires = "live", default_value = "gpt-6.3-astra")]
+        model: String,
+        #[arg(long, requires = "live", default_value = "low")]
+        effort: String,
+    },
+    #[command(hide = true)]
+    Notify { id: String, reference: String },
+}
+
+#[derive(Subcommand)]
+enum TicketCmd {
+    /// Write a ticket file to fill in
+    New {
+        title: String,
+        #[arg(long)]
+        to: Client,
+    },
+    /// List everything that stops a ticket from being sent
+    Check { id: String },
+}
+
+#[derive(Subcommand)]
+enum ProjectCmd {
+    /// Show the project this repository belongs to
+    Show,
+    /// Add this repository as a Codex project
+    Add {
+        /// Defaults to the folder name
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct Text {
+    #[arg(long)]
+    text: Option<String>,
+    #[arg(long, value_name = "PATH")]
+    file: Option<PathBuf>,
+}
+
+impl Text {
+    fn read(self) -> Result<String> {
+        let text = match (self.text, self.file) {
+            (Some(t), _) => t,
+            (None, Some(f)) => {
+                std::fs::read_to_string(&f).with_context(|| format!("read {}", f.display()))?
+            }
+            (None, None) => String::new(),
+        };
+        if text.trim().is_empty() {
+            bail!("the text is empty");
+        }
+        Ok(text)
+    }
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+fn caller() -> Caller {
+    let session = |name| std::env::var(name).ok().filter(|s| !s.is_empty());
+    if let Some(s) = session("CLAUDE_CODE_SESSION_ID") {
+        return Caller {
+            client: Some(Client::Claude),
+            session: Some(s),
+        };
+    }
+    match session("CODEX_THREAD_ID") {
+        Some(s) => Caller {
+            client: Some(Client::Codex),
+            session: Some(s),
+        },
+        None => Caller::default(),
+    }
+}
+
+fn data_dir() -> Result<PathBuf> {
+    if let Some(home) = env_path("ARCGENTIC_HOME") {
+        return Ok(home);
+    }
+    Ok(home_dir()?.join("Library/Application Support/Arcgentic"))
+}
+
+fn home_dir() -> Result<PathBuf> {
+    env_path("HOME").context("HOME is not set")
+}
+
+fn open_flow(dir: &Path, caller: Caller) -> Result<Flow> {
+    let home = home_dir()?;
+    let data = data_dir()?;
+    let opener = env_path("ARCGENTIC_OPEN").unwrap_or_else(|| "/usr/bin/open".into());
+    let bundled = PathBuf::from(codex::APP).join("Contents/Resources/codex-cli/bin/codex");
+    let top = git::toplevel(dir).context("run this inside a git repository")?;
+    Ok(Flow {
+        worktrees: match env_path("ARCGENTIC_HOME") {
+            Some(h) => h.join("worktrees"),
+            None => home.join(".arcgentic/worktrees"),
+        },
+        store: Store::open(&data.join("arcgentic.db"))?,
+        data,
+        codex: codex::Codex {
+            bin: env_path("ARCGENTIC_CODEX_BIN").unwrap_or(bundled),
+            home: env_path("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
+            opener: opener.clone(),
+        },
+        claude: claude::Claude {
+            home: env_path("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")),
+            opener,
+        },
+        caller,
+        root: git::main_worktree(&top)?,
+        top,
+    })
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse().command) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("arcgentic: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(command: Cmd) -> Result<ExitCode> {
+    // The only command that needs no repository.
+    if let Cmd::Lock { name, command } = command {
+        return with_lock(&name, &command);
+    }
+    let flow = open_flow(&std::env::current_dir()?, caller())?;
+    let said = match command {
+        Cmd::Ticket(TicketCmd::New { title, to }) => {
+            flow.new_ticket(&title, to)?.display().to_string()
+        }
+        Cmd::Ticket(TicketCmd::Check { id }) => {
+            let (_, _, problems) = flow.check(&id)?;
+            if !problems.is_empty() {
+                bail!("{id} is not ready:\n- {}", problems.join("\n- "));
+            }
+            format!("{id} is ready to dispatch.")
+        }
+        Cmd::Dispatch { id, by_hand } => flow.dispatch(&id, by_hand)?,
+        Cmd::Wait { ids, timeout } => {
+            let Some(live) = flow.wait(&ids, timeout.map(Duration::from_secs))? else {
+                println!("Still working: {}", ids.join(", "));
+                return Ok(ExitCode::from(4));
+            };
+            println!("{}", flow.next_step(&live));
+            return Ok(ExitCode::from(if live.blocked_reason().is_some() {
+                3
+            } else {
+                0
+            }));
+        }
+        Cmd::Status { id: None } => flow.overview()?,
+        Cmd::Status { id: Some(id) } => flow.details(&id)?,
+        Cmd::Collect { id } => flow.collect(&id)?,
+        Cmd::Accept { id, allow_baseline } => flow.accept(&id, allow_baseline)?,
+        Cmd::Reject { id, text, force } => flow.reject(&id, &text.read()?, force)?,
+        Cmd::Send { id, text } => flow.send(&id, &text.read()?)?,
+        Cmd::Revise { id } => flow.revise(&id)?,
+        Cmd::Cancel { id } => flow.cancel(&id)?,
+        Cmd::Merge { id } => flow.merge(&id)?,
+        Cmd::Clean { id, force } => flow.clean(&id, force)?,
+        Cmd::Gate { name } => return run_gate(&flow, &name),
+        Cmd::Project(ProjectCmd::Show) => {
+            let p = flow.codex.project_for(&flow.root)?;
+            format!("Codex project \"{}\" at {}", p.name, p.root.display())
+        }
+        Cmd::Project(ProjectCmd::Add { name }) => {
+            if let Ok(p) = flow.codex.project_for(&flow.root) {
+                bail!(
+                    "this repository already belongs to \"{}\" at {}",
+                    p.name,
+                    p.root.display()
+                );
+            }
+            let folder = flow.root.file_name().unwrap_or_default().to_string_lossy();
+            let name = name.unwrap_or_else(|| folder.into_owned());
+            let p = flow.codex.create_project(&name, &flow.root)?;
+            format!(
+                "Added Codex project \"{}\" at {}.",
+                p.name,
+                p.root.display()
+            )
+        }
+        Cmd::Next { ticket } => flow.next(ticket.as_deref())?,
+        Cmd::Notify { id, reference } => {
+            flow.notify(&id, &reference)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Cmd::Doctor {
+            live,
+            model,
+            effort,
+        } => {
+            if live {
+                println!("{}", doctor::live(&flow, &model, &effort)?);
+                return Ok(ExitCode::SUCCESS);
+            }
+            let findings = doctor::check(&flow);
+            for f in &findings {
+                println!("{} {}", if f.ok { "ok  " } else { "FAIL" }, f.text);
+            }
+            return Ok(ExitCode::from(u8::from(findings.iter().any(|f| !f.ok))));
+        }
+        Cmd::Lock { .. } => unreachable!("handled above"),
+    };
+    println!("{said}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn with_lock(name: &str, command: &[String]) -> Result<ExitCode> {
+    let _lock = lock::acquire(&data_dir()?.join("locks"), name, |who| {
+        eprintln!("waiting for lock `{name}`, held by {who}");
+    })?;
+    let status = Command::new(&command[0])
+        .args(&command[1..])
+        .status()
+        .with_context(|| format!("start {}", command[0]))?;
+    Ok(exit_code(status.code().unwrap_or(-1)))
+}
+
+fn run_gate(flow: &Flow, name: &str) -> Result<ExitCode> {
+    let config = config::Config::in_folder(&flow.top)?;
+    let gate = config
+        .gates
+        .get(name)
+        .with_context(|| format!("no gate `{name}` in {}", config::FILE))?;
+    let log = flow.data.join("logs/by-hand").join(format!("{name}.log"));
+    let run = gate::run(name, gate, &flow.top, &log, &flow.locks())?;
+    println!(
+        "{}",
+        gate::tail(&log, if run.exit_code == 0 { 5 } else { 60 })
+    );
+    println!("gate {name}: exit {} ({})", run.exit_code, log.display());
+    Ok(exit_code(run.exit_code))
+}
+
+/// Exit codes are one byte; anything that does not fit still has to read as failure.
+fn exit_code(code: i32) -> ExitCode {
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
