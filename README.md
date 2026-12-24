@@ -175,7 +175,7 @@ the full list.
 
 ## Where it came from
 
-Arcgentic started as the working discipline behind [Moirai](https://github.com/Arch1eSUN/Moirai), an
+Arcgentic started as the working discipline behind Moirai, an
 agent project that took more than 30 strict development rounds. 3.0 keeps what held up in daily work
 since then: written tickets, evidence instead of claims, and one place that decides.
 

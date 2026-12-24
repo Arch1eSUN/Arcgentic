@@ -163,7 +163,7 @@ arcgentic migrate
 
 ## 它从哪里来
 
-Arcgentic 最初是 [Moirai](https://github.com/Arch1eSUN/Moirai) 项目的开发纪律，那是一个经历了 30 多轮严格开发的
+Arcgentic 最初是 Moirai 项目的开发纪律，那是一个经历了 30 多轮严格开发的
 agent 项目。3.0 留下了此后日常工作里真正管用的部分：写下来的工单、用证据说话、由一处拿主意。
 
 ## 反馈
