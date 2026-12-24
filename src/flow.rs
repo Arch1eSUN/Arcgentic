@@ -729,6 +729,10 @@ impl Flow {
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 return Ok(None);
             }
+            // The database is elsewhere, so nothing else would end this.
+            if !self.root.exists() {
+                bail!("{} is gone", self.root.display());
+            }
             std::thread::sleep(Duration::from_secs(1));
         }
     }

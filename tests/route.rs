@@ -644,6 +644,25 @@ fn a_project_registered_through_a_link_is_pointed_out() {
     assert!(said.contains("is a link"), "{said}");
 }
 
+#[test]
+fn nothing_keeps_waiting_for_a_project_that_was_deleted() {
+    let b = Bench::new();
+    b.codex_ticket("T-1", "src/**");
+    b.run_as(("CODEX_THREAD_ID", "lead"), &["dispatch", "T-1"])
+        .ok();
+    let (told, _) = b.delivered();
+    let reference = told.split("(ref ").nth(1).unwrap()[..32].to_string();
+    let waiting = || {
+        let found = std::process::Command::new("pgrep")
+            .args(["-f", &format!("notify T-1 {reference}")])
+            .status();
+        found.unwrap().success()
+    };
+    assert!(waiting());
+    std::fs::remove_dir_all(&b.repo).unwrap();
+    b.eventually("the notifier ends", || !waiting());
+}
+
 /// Calls tools the way Codex does: one process, one request per line.
 struct Mcp {
     child: std::process::Child,
