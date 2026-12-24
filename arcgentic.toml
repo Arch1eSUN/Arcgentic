@@ -10,3 +10,5 @@ run = 'PATH="$HOME/.cargo/bin:$PATH" && cargo fmt --check && cargo clippy --quie
 
 [gates.test]
 run = 'PATH="$HOME/.cargo/bin:$PATH" cargo test'
+# The route tests time how fast sessions start; two suites at once make them flaky.
+lock = "cargo-test"
