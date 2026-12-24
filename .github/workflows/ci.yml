@@ -2,7 +2,7 @@ name: Check
 
 "on":
   push:
-    branches: [main]
+    branches: [main, v3]
   pull_request:
   workflow_call:
 
