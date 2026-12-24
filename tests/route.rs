@@ -52,6 +52,10 @@ run = 'echo run >> \"$GATE_LOG\"; test ! -f src/broken'
 lock = 'machine'
 ";
 
+fn fake() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake_codex.py")
+}
+
 impl Bench {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -135,8 +139,28 @@ impl Bench {
         );
     }
 
+    /// The button the app shows on the queue of a session the user has stopped.
+    fn press_resume(&self) {
+        let done = Command::new(fake())
+            .args(["resume", &self.thread()])
+            .env("CODEX_HOME", self.home.join("codex"))
+            .status();
+        assert!(done.unwrap().success());
+    }
+
+    /// Everything the session was ever told, and what is still queued for it.
+    fn delivered(&self) -> (String, usize) {
+        let name = format!("rollout-2026-12-24T00-00-00-{}.jsonl", self.thread());
+        let file = self.home.join("codex/sessions/2026/12/24").join(name);
+        let queue = self.read_state()["threads"][self.thread()]["queue"].clone();
+        (
+            std::fs::read_to_string(file).unwrap_or_default(),
+            queue.as_array().unwrap().len(),
+        )
+    }
+
     fn command(&self, session: Option<(&str, &str)>) -> Command {
-        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake_codex.py");
+        let fake = fake();
         let mut c = Command::new(env!("CARGO_BIN_EXE_arcgentic"));
         c.current_dir(&self.repo)
             .env_remove("CLAUDE_CODE_SESSION_ID")
@@ -314,7 +338,14 @@ fn a_stopped_or_stuck_session_is_blocked_not_finished() {
     );
     b.run(&["collect", "T-1"]).fails("nothing to collect");
     b.worker("echo x > src/b.txt");
-    b.run(&["send", "T-1", "--text", "go on"]).ok();
+    let said = b.run(&["send", "T-1", "--text", "go on"]).ok();
+    assert!(said.contains("until the user presses Resume"), "{said}");
+    assert!(
+        b.links()
+            .ends_with(&format!("codex://threads/{}\n", b.thread()))
+    );
+    assert!(b.run(&["status"]).ok().contains("not started yet"));
+    b.press_resume();
     assert_eq!(b.run(&["wait", "T-1"]).code, 0);
     let said = b.run(&["collect", "T-1"]).ok();
     assert!(
@@ -493,9 +524,41 @@ fn an_app_that_does_not_start_the_session_is_reported() {
         2,
         "it wakes the app a second time"
     );
+    assert_eq!(b.delivered().1, 0, "the next message would arrive on top");
     std::fs::remove_file(b.home.join("codex/app-is-deaf")).unwrap();
     b.run(&["send", "T-1", "--text", "start now"]).ok();
     b.run(&["collect", "T-1"]).ok();
+}
+
+#[test]
+fn a_message_the_app_holds_back_is_replaced_or_withdrawn() {
+    let b = Bench::new();
+    b.codex_ticket("T-1", "src/**");
+    b.worker("exit 9");
+    b.run(&["dispatch", "T-1"]).ok();
+    b.run(&["send", "T-1", "--text", "use spaces"]).ok();
+    b.ticket(
+        "T-1",
+        "to: codex\nmodel: m\neffort: low\nbase: main\npaths: [\"src/**\", \"docs/new.md\"]\ngates: [test]",
+    );
+    b.run(&["revise", "T-1"]).ok();
+    assert_eq!(b.delivered().1, 1, "only the newest version is waiting");
+    b.press_resume();
+    let (said, waiting) = b.delivered();
+    assert!(
+        !said.contains("use spaces") && said.contains("round 3"),
+        "{said}"
+    );
+    assert_eq!(waiting, 0);
+
+    b.run(&["send", "T-1", "--text", "once more"]).ok();
+    let out = b.run(&["cancel", "T-1"]).ok();
+    assert!(out.contains("taken back"), "{out}");
+    b.press_resume();
+    assert!(
+        !b.delivered().0.contains("once more"),
+        "a cancelled ticket ran"
+    );
 }
 
 #[test]

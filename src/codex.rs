@@ -23,7 +23,7 @@ const CALL_LIMIT: Duration = Duration::from_secs(30);
 
 /// Methods and the parameters we rely on; `doctor` checks them against the
 /// interface the installed app describes.
-pub const NEEDED: [(&str, &str, &[&str]); 8] = [
+pub const NEEDED: [(&str, &str, &[&str]); 10] = [
     ("project/list", "ProjectListParams", &["cursor", "limit"]),
     (
         "project/create",
@@ -71,6 +71,12 @@ pub const NEEDED: [(&str, &str, &[&str]); 8] = [
         "thread/queue/add",
         "ThreadQueueAddParams",
         &["threadId", "clientUserMessageId", "input"],
+    ),
+    ("thread/queue/list", "ThreadQueueListParams", &["threadId"]),
+    (
+        "thread/queue/delete",
+        "ThreadQueueDeleteParams",
+        &["threadId", "queuedSubmissionId"],
     ),
 ];
 
@@ -405,6 +411,40 @@ impl Codex {
         self.wake(session)
     }
 
+    /// Take back a message the app has not started. `false`: it is no longer queued.
+    pub fn unqueue(&self, session: &str, reference: &str) -> Result<bool> {
+        let mut server = Server::start(&self.bin)?;
+        let queued = server.call("thread/queue/list", json!({"threadId": session}))?;
+        let ours = queued["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| m["clientUserMessageId"] == reference);
+        let Some(ours) = ours else { return Ok(false) };
+        server.call(
+            "thread/queue/delete",
+            json!({"threadId": session, "queuedSubmissionId": ours["id"]}),
+        )?;
+        Ok(true)
+    }
+
+    /// After the user stops a session, the app holds its queue until they press Resume.
+    pub fn was_stopped(&self, session: &str) -> Result<bool> {
+        let Some(file) = self.record_of(session) else {
+            return Ok(false);
+        };
+        let last_turn =
+            records(&file)?
+                .iter()
+                .rev()
+                .find_map(|r| match r["payload"]["type"].as_str() {
+                    Some("turn_aborted") => Some(true),
+                    Some("task_started" | "task_complete") => Some(false),
+                    _ => None,
+                });
+        Ok(last_turn.unwrap_or(false))
+    }
+
     pub fn wake(&self, session: &str) -> Result<()> {
         self.open_link(&format!("codex://threads/wake/{session}"), true)
     }
@@ -429,27 +469,25 @@ impl Codex {
         open_link(&self.opener, link, behind)
     }
 
-    /// Wait until the app has really started this round. "Queued" is not proof.
+    /// Wait until the app has really started this round; "queued" is not proof.
+    /// `None`: it did not within `limit`.
     pub fn wait_started(
         &self,
         session: &str,
         reference: &str,
         ticket: &str,
         limit: Duration,
-    ) -> Result<Round> {
+    ) -> Result<Option<Round>> {
         let deadline = Instant::now() + limit;
         let mut halfway = Some(Instant::now() + limit / 2);
         loop {
             let round = self.round(session, reference, ticket)?;
             if round.phase(now_ms()) != Phase::Waiting {
-                return Ok(round);
+                return Ok(Some(round));
             }
             let now = Instant::now();
             if now >= deadline {
-                bail!(
-                    "the app did not start the session within {}s",
-                    limit.as_secs()
-                );
+                return Ok(None);
             }
             if halfway.is_some_and(|h| now >= h) {
                 halfway = None;

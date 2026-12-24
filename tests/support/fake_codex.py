@@ -4,7 +4,8 @@
 `app-server` answers like the real one, including its traps: settings given to
 thread/start are lost unless they are written again, and a message queued by the
 process that created the session never runs. Any other call is a link that the
-app opens; waking a session runs `worker.sh` as the model would work.
+app opens; waking a session runs `worker.sh` as the model would work. Once the
+user has stopped a session, its queue waits for `resume <session>`, the app's button.
 """
 import json, os, pathlib, subprocess, sys, uuid
 
@@ -82,6 +83,11 @@ def serve():
             if p["threadId"] in created:
                 raise ValueError("the turn started here and dies with this process")
             t["queue"].append([p["clientUserMessageId"], p["input"][0]["text"]])
+        elif method == "thread/queue/list":
+            return {"data": [{"id": "q-" + ref, "clientUserMessageId": ref} for ref, _ in t["queue"]],
+                    "nextCursor": None}
+        elif method == "thread/queue/delete":
+            t["queue"] = [m for m in t["queue"] if "q-" + m[0] != p["queuedSubmissionId"]]
         else:
             raise ValueError(f"unknown method {method}")
         save(state)
@@ -101,6 +107,8 @@ def serve():
 def wake(thread):
     state = load()
     t = state["threads"][thread]
+    if t.get("paused"):
+        return
     queue, t["queue"] = t["queue"], []
     save(state)
     kind, roots = sandbox(t)
@@ -129,12 +137,20 @@ def wake(thread):
             said.unlink()
         if done.returncode == 9:
             event(thread, {"type": "turn_aborted", "reason": "interrupted"})
+            state = load()
+            state["threads"][thread]["paused"] = True
+            save(state)
         else:
             event(thread, {"type": "task_complete", "last_agent_message": done.stdout + done.stderr})
 
 
 if sys.argv[1] == "app-server":
     serve()
+elif sys.argv[1] == "resume":
+    state = load()
+    del state["threads"][sys.argv[2]]["paused"]
+    save(state)
+    wake(sys.argv[2])
 else:
     link = sys.argv[-1]
     with open(HOME / "links.log", "a") as f:

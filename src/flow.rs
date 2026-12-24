@@ -18,6 +18,8 @@ use crate::ticket::{self, Client, Kind, Ticket};
 use crate::{gate, git, globs, lock};
 
 const START_LIMIT: Duration = Duration::from_secs(30);
+/// Enough for a start that is already under way.
+const LAST_MOMENT: Duration = Duration::from_secs(5);
 /// Opening the app from scratch takes longer than waking a running one.
 const COLD_START_LIMIT: Duration = Duration::from_secs(120);
 /// Event kind for what the user typed into a session.
@@ -511,22 +513,51 @@ impl Flow {
 
     fn start_codex(&self, row: &mut Row, text: &str) -> Result<String> {
         let session = row.session.clone().context("the ticket has no session")?;
-        let limit = start_limit();
+        let stopped = self.codex.was_stopped(&session)?;
+        let limit = if stopped {
+            start_limit().min(LAST_MOMENT)
+        } else {
+            start_limit()
+        };
         let begun = Instant::now();
-        let started = self
+        let wait = |limit| {
+            self.codex
+                .wait_started(&session, &row.reference, row.id(), limit)
+        };
+        let mut started = self
             .codex
             .send(&session, &row.reference, text)
-            .and_then(|()| {
-                self.codex
-                    .wait_started(&session, &row.reference, row.id(), limit)
-            });
+            .and_then(|()| wait(limit));
+        if stopped && matches!(started, Ok(None)) {
+            self.codex.show(&session)?;
+            return Ok(format!(
+                "{} is queued. The user stopped this session, so the app holds the message until \
+                 the user presses Resume above the input box; its window is open.",
+                row.id()
+            ));
+        }
+        // Left in the queue, the message would arrive on top of the next one.
+        if !matches!(started, Ok(Some(_))) {
+            let taken_back = self.codex.unqueue(&session, &row.reference);
+            if matches!((&started, taken_back), (Ok(None), Ok(false))) {
+                started = wait(LAST_MOMENT);
+            }
+        }
+        let started = started.and_then(|round| {
+            round.with_context(|| {
+                format!(
+                    "the app did not start the session within {}s",
+                    limit.as_secs()
+                )
+            })
+        });
         let round = match started {
             Ok(round) => round,
             Err(e) => {
                 self.block(row, &format!("{e:#}"))?;
                 return Err(e.context(format!(
-                    "{} was queued but did not start; see `arcgentic doctor`, then \
-                     `arcgentic send {}` to try again",
+                    "{} did not start; see `arcgentic doctor`, then `arcgentic send {}` to try \
+                     again",
                     row.id(),
                     row.id()
                 )));
@@ -731,6 +762,10 @@ impl Flow {
                 Some(why) => format!("{id} could not be collected: {why}"),
                 None => format!("{id} is finished. Next: `collect {id}`."),
             },
+            Some(Phase::Waiting) => format!(
+                "{id} has not started. If its window shows a paused queue, press Resume; if it \
+                 shows an unsent message, send it."
+            ),
             _ => format!("{id} is {}.", live.label()),
         }
     }
@@ -1210,12 +1245,24 @@ impl Flow {
     }
 
     fn another_round(&self, mut row: Row, note: &Note) -> Result<String> {
+        let last = self.read_round(&row)?;
+        self.take_back(&row, &last)?;
         // The next round starts a new count, and the lead still has to see these.
-        for words in self.read_round(&row)?.interjections {
+        for words in last.interjections {
             self.store.event(&row, INTERJECTION, &words)?;
         }
         row.round += 1;
         self.send_round(&mut row, note, false)
+    }
+
+    /// Remove this round's message from the app's queue if it is still there.
+    fn take_back(&self, row: &Row, round: &Round) -> Result<bool> {
+        match (&row.session, row.spec.to) {
+            (Some(s), Client::Codex) if round.phase(now_ms()) == Phase::Waiting => {
+                self.codex.unqueue(s, &row.reference)
+            }
+            _ => Ok(false),
+        }
     }
 
     pub fn cancel(&self, id: &str) -> Result<String> {
@@ -1226,11 +1273,17 @@ impl Flow {
         if row.state.is_over() {
             bail!("{id} is already {}", row.state.as_str());
         }
+        let taken_back = match &live.round {
+            Some(round) => self.take_back(&row, round)?,
+            None => false,
+        };
         row.state = State::Cancelled;
         self.store.save(&mut row)?;
         self.store.event(&row, "cancelled", "")?;
         let mut said = format!("{id} is cancelled. `clean {id}` removes its worktree.");
-        if live.is_working() {
+        if taken_back {
+            said.push_str(" Its message had not started and was taken back.");
+        } else if live.is_working() {
             // A queued message only arrives after the current turn, so only the user
             // can stop one that is under way.
             match (&row.spec.to, &row.session) {
@@ -1238,7 +1291,7 @@ impl Flow {
                     self.codex.show(s)?;
                     said.push_str(" Its session is still working: the window is open, press stop.");
                 }
-                _ => said.push_str(" Its Claude session may still be working; press stop there."),
+                _ => said.push_str(" If its chat is still open, stop it there or leave it unsent."),
             }
         }
         Ok(said)
@@ -1482,7 +1535,8 @@ impl Flow {
         self.codex.send(&session, &reference, &text)?;
         let round = self
             .codex
-            .wait_started(&session, &reference, ID, start_limit())?;
+            .wait_started(&session, &reference, ID, start_limit())?
+            .context("the app did not start the session in time")?;
         let wrong = round
             .context
             .as_ref()
