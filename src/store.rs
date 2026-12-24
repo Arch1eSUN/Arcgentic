@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::ticket::{Client, Other, Spec};
+use crate::ticket::{Client, Kind, Other, Spec};
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -113,10 +113,6 @@ impl State {
             Self::Cancelled => "cancelled",
         }
     }
-
-    pub fn is_over(self) -> bool {
-        matches!(self, Self::Merged | Self::Cancelled)
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -171,6 +167,15 @@ impl Row {
 
     pub fn id(&self) -> &str {
         &self.spec.id
+    }
+
+    /// Nothing is left to do. A review has nothing to merge, so accepting it ends it.
+    pub fn is_over(&self) -> bool {
+        match self.state {
+            State::Merged | State::Cancelled => true,
+            State::Accepted => self.spec.kind == Kind::Review,
+            _ => false,
+        }
     }
 
     pub fn as_other(&self) -> Other {
@@ -284,7 +289,8 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id FROM tickets WHERE session = ?1 AND state NOT IN ('merged','cancelled')",
+                "SELECT id FROM tickets WHERE session = ?1 AND state NOT IN ('merged','cancelled')
+                 AND NOT (state = 'accepted' AND json_extract(spec, '$.kind') = 'review')",
                 [session],
                 |r| r.get(0),
             )
@@ -532,7 +538,6 @@ fn migrate(conn: &mut Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ticket::Kind;
 
     fn store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();

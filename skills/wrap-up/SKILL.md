@@ -1,11 +1,12 @@
 ---
 name: wrap-up
-description: Use when the last arcgentic ticket is merged or cancelled, when the user wants to finish, pause or stop work that was split into tickets, or asks what is done and what is left.
+description: Use when no arcgentic ticket is open any more, when the user wants to finish, pause or stop work that was split into tickets, or asks what is done and what is left.
 ---
 
 # Wrap up
 
-1. **Tickets.** `arcgentic status` lists all of them. Each should be merged or cancelled.
+1. **Tickets.** `arcgentic status` lists all of them. Each should be merged or cancelled, and
+   each review `accepted`.
    - Finishing: name the ones that are not and ask what to do with them.
    - Pausing: leave them as they are and note where each stands. End the `arcgentic wait`
      commands you started. Only the user can press stop in a session that is still working.

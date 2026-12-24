@@ -97,6 +97,8 @@ const HAS_WINDOW: &str = r#"ObjC.import("CoreGraphics");
 ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(0, 0))).some(w =>
   w.kCGWindowOwnerName === "ChatGPT" && w.kCGWindowLayer === 0 && w.kCGWindowBounds.Height > 50)"#;
 
+const NOTIFICATION: &str = "display notification (item 2 of argv) with title (item 1 of argv)";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Project {
     pub id: String,
@@ -454,19 +456,44 @@ impl Codex {
 
     /// After the user stops a session, the app holds its queue until they press Resume.
     pub fn was_stopped(&self, session: &str) -> Result<bool> {
+        self.last_turn_is(session, "turn_aborted")
+    }
+
+    pub fn is_busy(&self, session: &str) -> Result<bool> {
+        self.last_turn_is(session, "task_started")
+    }
+
+    fn last_turn_is(&self, session: &str, wanted: &str) -> Result<bool> {
         let Some(file) = self.record_of(session) else {
             return Ok(false);
         };
-        let last_turn =
-            records(&file)?
-                .iter()
-                .rev()
-                .find_map(|r| match r["payload"]["type"].as_str() {
-                    Some("turn_aborted") => Some(true),
-                    Some("task_started" | "task_complete") => Some(false),
-                    _ => None,
-                });
-        Ok(last_turn.unwrap_or(false))
+        Ok(records(&file)?
+            .iter()
+            .rev()
+            .filter_map(|r| r["payload"]["type"].as_str())
+            .find(|kind| matches!(*kind, "task_started" | "task_complete" | "turn_aborted"))
+            == Some(wanted))
+    }
+
+    /// When the session last wrote to its record, in milliseconds since 1970.
+    pub fn last_sign_ms(&self, session: &str) -> i64 {
+        self.record_of(session).map_or(0, |f| modified_ms(&f))
+    }
+
+    /// A notification from macOS.
+    pub fn tell_user(&self, title: &str, text: &str) -> Result<()> {
+        let out = Command::new(&self.osascript)
+            .args(["-e", "on run argv", "-e", NOTIFICATION, "-e", "end run"])
+            .args([title, text])
+            .output()
+            .context("show a notification")?;
+        if !out.status.success() {
+            bail!(
+                "could not show a notification: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(())
     }
 
     pub fn wake(&self, session: &str) -> Result<()> {

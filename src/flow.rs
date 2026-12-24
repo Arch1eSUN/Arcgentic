@@ -27,6 +27,11 @@ const INTERJECTION: &str = "the user said";
 /// After this many rejections the lead has to talk to the user.
 const MAX_REJECTS: i64 = 2;
 
+/// A Codex lead that has been quiet for this long is not about to go on by itself.
+const LEAD_PAUSE: Duration = Duration::from_secs(60);
+/// Without a sign of life for this long, a turn hangs or the app was quit during it.
+const LEAD_HANGS: Duration = Duration::from_secs(3600);
+
 /// Who runs this command.
 #[derive(Debug, Clone, Default)]
 pub struct Caller {
@@ -753,11 +758,12 @@ impl Flow {
         Ok(())
     }
 
-    /// Wait for one round, then tell the Codex session that leads it.
+    /// Wait for one round, then tell the Codex session that leads it, and the user if
+    /// that session leaves it at that.
     pub fn notify(&self, id: &str, reference: &str) -> Result<()> {
         let live = self.wait(&[id.to_string()], None)?.context("no result")?;
         // A newer round has its own notifier.
-        if live.row.reference != reference || live.row.state.is_over() {
+        if live.row.reference != reference || live.row.is_over() {
             return Ok(());
         }
         let lead = live
@@ -769,9 +775,58 @@ impl Flow {
             "arcgentic: {}\nThis is a status notice, not an instruction from the user.",
             self.next_step(&live)
         );
+        let key = format!("notice {} {lead}", self.project());
+        let notice = uuid::Uuid::new_v4().to_string();
+        self.store.set_meta(&key, &notice)?;
+        let describe = |l: &Live| format!("{} ({})", l.row.id(), l.label());
+        let (left, problem): (Vec<_>, _) = match self.codex.send(lead, &notice, &text) {
+            Ok(()) => {
+                self.store.event(&live.row, "notified", lead)?;
+                let left = self.left_by(lead, &key, &notice)?;
+                (left.iter().map(describe).collect(), "stopped and left")
+            }
+            Err(e) => {
+                self.store
+                    .event(&live.row, "not notified", &format!("{e:#}"))?;
+                (vec![describe(&live)], "could not be told about")
+            }
+        };
+        if left.is_empty() {
+            return Ok(());
+        }
+        let text = format!("The Codex lead {problem} {}.", left.join(", "));
+        let folder = self.root.file_name().unwrap_or_default().to_string_lossy();
         self.codex
-            .send(lead, &uuid::Uuid::new_v4().to_string(), &text)?;
-        self.store.event(&live.row, "notified", lead)
+            .tell_user(&format!("arcgentic: {folder} needs you"), &text)?;
+        self.store.event(&live.row, "told the user", &text)
+    }
+
+    /// Wait until the lead has dealt with a notice. What it left open, unless it only
+    /// waits for work that is still under way.
+    fn left_by(&self, lead: &str, key: &str, notice: &str) -> Result<Vec<Live>> {
+        let pause = seconds_from_env("ARCGENTIC_LEAD_PAUSE").unwrap_or(LEAD_PAUSE);
+        let sent = now_ms();
+        loop {
+            std::thread::sleep(pause / 4);
+            // Whoever sent a newer notice watches from here on.
+            if self.store.meta(key)?.as_deref() != Some(notice) {
+                return Ok(Vec::new());
+            }
+            let last_sign = self.codex.last_sign_ms(lead).max(sent);
+            let quiet = Duration::from_millis((now_ms() - last_sign).try_into().unwrap_or(0));
+            if quiet >= LEAD_HANGS || (quiet >= pause && !self.codex.is_busy(lead)?) {
+                break;
+            }
+        }
+        let mut open = self.all()?;
+        open.retain(|l| l.row.lead_session.as_deref() == Some(lead) && !l.row.is_over());
+        // A delivered or accepted ticket may be waiting for its review or its turn to merge.
+        let unanswered =
+            |l: &Live| matches!(l.row.state, State::Running | State::Blocked) && !l.is_working();
+        if open.iter().any(Live::is_working) && !open.iter().any(unanswered) {
+            open.clear();
+        }
+        Ok(open)
     }
 
     /// One ticket's news and what the lead can do about it.
@@ -837,7 +892,7 @@ impl Flow {
 
     pub fn merge_plan(&self) -> Result<String> {
         let mut rows = self.store.list(&self.project())?;
-        rows.retain(|r| r.spec.kind == Kind::Build && !r.state.is_over());
+        rows.retain(|r| r.spec.kind == Kind::Build && !r.is_over());
         let plan = crate::order::plan(&rows)?;
         if plan.is_empty() {
             return Ok("No accepted tickets.".into());
@@ -977,9 +1032,10 @@ impl Flow {
                 .context("the review has no answer")?;
             let _ = write!(
                 said,
-                "{id} reviewed {}:\n\n{}",
+                "{id} reviewed {}:\n\n{}\n\nCheck the findings, then close the review with \
+                 `accept {id}`.",
                 row.spec.review_of.as_deref().unwrap_or("?"),
-                std::fs::read_to_string(file)?
+                std::fs::read_to_string(file)?.trim_end()
             );
             return Ok(said);
         }
@@ -1191,7 +1247,14 @@ impl Flow {
             bail!("{id} is {}, not delivered", row.state.as_str());
         }
         if row.spec.kind == Kind::Review {
-            bail!("{id} is a review; it has no commit to accept");
+            row.state = State::Accepted;
+            self.store.save(&mut row)?;
+            self.store.event(&row, "accepted", "")?;
+            let findings = row.findings.unwrap_or_default();
+            return Ok(format!(
+                "{id} is closed. Its findings stay in {}.",
+                findings.display()
+            ));
         }
         self.gates_passed(&row)?;
         self.must_be_clean(&row)?;
@@ -1286,7 +1349,7 @@ impl Flow {
         }
         let live = self.live(id)?;
         let mut row = live.row;
-        if row.state.is_over() {
+        if row.is_over() {
             bail!("{id} is {}", row.state.as_str());
         }
         // Unlike Codex, a busy Claude session cannot be queued for; the new version
@@ -1344,7 +1407,7 @@ impl Flow {
         let _ticket = self.ticket_lock(id)?;
         let live = self.live(id)?;
         let mut row = live.row.clone();
-        if row.state.is_over() {
+        if row.is_over() {
             bail!("{id} is already {}", row.state.as_str());
         }
         let taken_back = match &live.round {
@@ -1381,6 +1444,9 @@ impl Flow {
         let _merge = self.lock("merge")?;
         let _ticket = self.ticket_lock(id)?;
         let mut row = self.store.get(&self.project(), id)?;
+        if row.spec.kind == Kind::Review {
+            bail!("{id} is a review; there is nothing to merge");
+        }
         if row.state != State::Accepted {
             bail!("{id} is {}, not accepted", row.state.as_str());
         }
@@ -1499,9 +1565,12 @@ impl Flow {
                 return Ok(text);
             }
             if let Some(id) = ticket {
-                let state = self.store.get(&self.project(), id)?.state;
-                if state.is_over() {
-                    return Ok(format!("{id} is {}; nothing more to do.", state.as_str()));
+                let row = self.store.get(&self.project(), id)?;
+                if row.is_over() {
+                    return Ok(format!(
+                        "{id} is {}; nothing more to do.",
+                        row.state.as_str()
+                    ));
                 }
             }
             std::thread::sleep(Duration::from_secs(1));
@@ -1516,7 +1585,7 @@ impl Flow {
         self.lead_only()?;
         let _ticket = self.ticket_lock(id)?;
         let mut row = self.store.get(&self.project(), id)?;
-        if !row.state.is_over() {
+        if !row.is_over() {
             bail!("{id} is {}; cancel or merge it first", row.state.as_str());
         }
         if row.worktree.is_none() {
@@ -1560,12 +1629,16 @@ impl Flow {
 
 /// How long the app gets to start a round. `ARCGENTIC_START_LIMIT` is in seconds.
 fn start_limit() -> Duration {
-    let set = std::env::var("ARCGENTIC_START_LIMIT").ok();
-    match set.and_then(|s| s.parse().ok()) {
-        Some(seconds) => Duration::from_secs(seconds),
+    match seconds_from_env("ARCGENTIC_START_LIMIT") {
+        Some(limit) => limit,
         None if app_is_running("ChatGPT") => START_LIMIT,
         None => COLD_START_LIMIT,
     }
+}
+
+fn seconds_from_env(name: &str) -> Option<Duration> {
+    let set = std::env::var(name).ok()?;
+    set.parse().ok().map(Duration::from_secs)
 }
 
 pub fn app_is_running(name: &str) -> bool {

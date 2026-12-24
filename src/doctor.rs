@@ -1,5 +1,7 @@
 //! Is everything the routes rely on still there? App updates can break them.
 
+use std::fmt::Write as _;
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -9,18 +11,26 @@ use crate::codex::{self, NEEDED};
 use crate::flow::{Flow, app_is_running};
 
 pub struct Finding {
-    pub ok: bool,
+    pub mark: &'static str,
     pub text: String,
+}
+
+const FAIL: &str = "FAIL";
+
+impl Finding {
+    pub fn failed(&self) -> bool {
+        self.mark == FAIL
+    }
 }
 
 fn finding(what: &str, result: Result<String>) -> Finding {
     match result {
         Ok(detail) => Finding {
-            ok: true,
+            mark: "ok  ",
             text: format!("{what}: {detail}"),
         },
         Err(e) => Finding {
-            ok: false,
+            mark: FAIL,
             text: format!("{what}: {e:#}"),
         },
     }
@@ -83,6 +93,26 @@ fn interface(flow: &Flow) -> Result<String> {
     Ok(format!("all {} methods are there", NEEDED.len()))
 }
 
+fn project(flow: &Flow) -> Finding {
+    let found = flow.codex.project_for(&flow.root);
+    let link = found
+        .as_ref()
+        .is_ok_and(|p| p.root.ancestors().any(Path::is_symlink));
+    let text = found.map(|p| format!("\"{}\" at {}", p.name, p.root.display()));
+    let mut finding = finding("Codex project", text);
+    if link {
+        finding.mark = "note";
+        let _ = write!(
+            finding.text,
+            ", which is a link. The Codex sandbox cannot write through it, so in a session that \
+             leads from there every command waits for approval first. Adding {} as a project in \
+             the app avoids that",
+            flow.root.display()
+        );
+    }
+    finding
+}
+
 pub fn check(flow: &Flow) -> Vec<Finding> {
     let version = app_version(codex::APP);
     let last = flow.store.meta("live_check").ok().flatten();
@@ -106,12 +136,7 @@ pub fn check(flow: &Flow) -> Vec<Finding> {
             }),
         ),
         finding("Codex interface", interface(flow)),
-        finding(
-            "Codex project",
-            flow.codex
-                .project_for(&flow.root)
-                .map(|p| format!("\"{}\" at {}", p.name, p.root.display())),
-        ),
+        project(flow),
         finding("Claude app", app_version("/Applications/Claude.app")),
         finding("whole route", live),
     ]

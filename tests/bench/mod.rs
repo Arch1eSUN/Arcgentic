@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -179,6 +180,7 @@ impl Bench {
             .env("ARCGENTIC_CODEX_BIN", &fake)
             .env("ARCGENTIC_OPEN", &fake)
             .env("ARCGENTIC_OSASCRIPT", &fake)
+            .env("ARCGENTIC_LEAD_PAUSE", "1")
             .env("CODEX_HOME", self.home.join("codex"))
             .env("CLAUDE_CONFIG_DIR", self.home.join("claude"))
             .env("GATE_LOG", self.home.join("gate.log"));
@@ -212,6 +214,32 @@ impl Bench {
 
     pub fn links(&self) -> String {
         std::fs::read_to_string(self.home.join("codex/links.log")).unwrap_or_default()
+    }
+
+    /// The notifications the user got, one per line.
+    pub fn notes(&self) -> String {
+        std::fs::read_to_string(self.home.join("codex/notes.log")).unwrap_or_default()
+    }
+
+    /// Something the app writes into a session's record.
+    pub fn record(&self, thread: &str, event: Value) {
+        let folder = self.home.join("codex/sessions/2026/12/24");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut file = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(folder.join(format!("rollout-2026-12-24T00-00-00-{thread}.jsonl")))
+            .unwrap();
+        writeln!(file, "{}", json!({"type": "event_msg", "payload": event})).unwrap();
+    }
+
+    /// A Codex session of the user's, which can lead.
+    pub fn lead(&self, thread: &str) {
+        let mut state = self.read_state();
+        state["threads"][thread] = json!({"cwd": self.repo, "roots": [], "queue": [],
+            "model": "m", "effort": "low", "permissions": ":workspace",
+            "approvalPolicy": "on-request", "approvalsReviewer": "auto_review"});
+        self.state(state);
     }
 
     /// The only thread there is.

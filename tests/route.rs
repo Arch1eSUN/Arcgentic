@@ -442,14 +442,27 @@ fn the_other_vendor_reviews_the_diff_without_the_builders_story() {
     b.run(&["dispatch", "R-1"]).ok();
     let state = b.read_state();
     assert_eq!(state["threads"][b.thread()]["permissions"], ":read-only");
+    b.run(&["accept", "R-1"]).fails("not delivered");
     let said = b.run(&["collect", "R-1"]).ok();
     assert!(
         said.contains("+NEW LINE") && said.contains("- test: exit 0"),
         "{said}"
     );
     assert!(!said.contains("MY STORY"), "{said}");
-    assert!(b.run(&["collect", "R-1"]).ok().contains("+NEW LINE"));
-    b.run(&["accept", "R-1"]).fails("no commit to accept");
+    assert!(b.run(&["collect", "R-1"]).ok().contains("accept R-1"));
+
+    // Accepting is how a review ends; its session is then free to lead.
+    let reviewer = b.thread();
+    let reviewer = ("CODEX_THREAD_ID", reviewer.as_str());
+    b.run_as(reviewer, &["merge", "R-1"]).fails("only the lead");
+    let said = b.run(&["accept", "R-1"]).ok();
+    assert!(said.contains("R-1-round1.md"), "{said}");
+    b.run_as(reviewer, &["merge", "R-1"]).fails("is a review");
+    let said = b.run(&["status"]).ok();
+    assert!(said.contains("R-1      accepted "), "{said}");
+    b.run(&["cancel", "R-1"]).fails("already accepted");
+    assert!(!b.run(&["merge-plan"]).ok().contains("R-1"));
+    b.run(&["clean", "R-1"]).ok();
 }
 
 #[test]
@@ -486,11 +499,7 @@ fn a_codex_lead_gets_a_message_when_its_ticket_is_finished() {
     let lead = "0b7e2f8c-0000-7000-8000-000000000003";
     b.codex_ticket("T-1", "src/**");
     b.worker("echo x > src/b.txt");
-    let mut state = b.read_state();
-    state["threads"][lead] = json!({"cwd": b.repo, "roots": [], "queue": [], "model": "m",
-        "effort": "low", "permissions": ":read-only", "approvalPolicy": "never",
-        "approvalsReviewer": "user"});
-    b.state(state);
+    b.lead(lead);
     b.run_as(("CODEX_THREAD_ID", lead), &["dispatch", "T-1"])
         .ok();
     let record = b
@@ -500,6 +509,139 @@ fn a_codex_lead_gets_a_message_when_its_ticket_is_finished() {
     b.eventually("the lead is told", || {
         std::fs::read_to_string(&record).is_ok_and(|r| r.contains("T-1 is finished"))
     });
+}
+
+#[test]
+fn the_user_is_told_when_the_lead_stops_but_not_while_it_waits_for_other_work() {
+    let b = Bench::new();
+    let lead = ("CODEX_THREAD_ID", "lead");
+    b.codex_ticket("T-1", "src/one/**");
+    b.codex_ticket("T-2", "src/two/**");
+    b.lead("lead");
+    // Without a worker T-2 keeps running.
+    b.run_as(lead, &["dispatch", "T-2"]).ok();
+    let threads = b.read_state()["threads"].clone();
+    let second = threads.as_object().unwrap().keys().find(|k| *k != "lead");
+    // The lead collects T-1 and leaves the notice about T-2 at that.
+    let program = env!("CARGO_BIN_EXE_arcgentic");
+    b.worker(&format!(
+        "case \"$MESSAGE\" in
+        arcgentic:*T-1*) CODEX_THREAD_ID=lead '{program}' collect T-1;;
+        arcgentic:*) ;;
+        *) mkdir -p src/one && echo x > src/one/x;; esac"
+    ));
+    b.run_as(lead, &["dispatch", "T-1"]).ok();
+    b.eventually("the lead collects T-1", || {
+        b.run(&["status"]).ok().contains("delivered")
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(b.notes(), "", "T-2 is still out");
+
+    b.record(
+        second.unwrap(),
+        json!({"type": "task_complete", "last_agent_message": "RESULT ticket=T-2 status=done"}),
+    );
+    b.eventually("the user is told", || !b.notes().is_empty());
+    std::thread::sleep(Duration::from_secs(2));
+    let notes = b.notes();
+    assert_eq!(notes.lines().count(), 1, "{notes}");
+    assert!(notes.contains("T-1 (delivered)"), "{notes}");
+    assert!(notes.contains("T-2 (finished, not collected)"), "{notes}");
+    assert!(b.run(&["status", "T-2"]).ok().contains("told the user"));
+}
+
+#[test]
+fn a_ticket_the_lead_leaves_is_reported_although_others_are_running() {
+    let b = Bench::new();
+    let lead = ("CODEX_THREAD_ID", "lead");
+    b.codex_ticket("T-1", "src/one/**");
+    b.codex_ticket("T-2", "src/two/**");
+    b.lead("lead");
+    b.run_as(lead, &["dispatch", "T-2"]).ok();
+    b.worker("true");
+    b.run_as(lead, &["dispatch", "T-1"]).ok();
+    b.eventually("the user is told", || {
+        b.notes().contains("T-1 (finished, not collected)")
+    });
+}
+
+#[test]
+fn two_tickets_that_finish_together_make_one_notification() {
+    let b = Bench::new();
+    b.codex_ticket("T-1", "src/one/**");
+    b.codex_ticket("T-2", "src/two/**");
+    b.worker("true");
+    b.lead("lead");
+    for id in ["T-1", "T-2"] {
+        let mut dispatch = b.command(Some(("CODEX_THREAD_ID", "lead")));
+        // Long enough for the second notice to go out while the first is being watched.
+        dispatch.env("ARCGENTIC_LEAD_PAUSE", "4");
+        assert!(dispatch.args(["dispatch", id]).status().unwrap().success());
+    }
+    b.eventually("the user is told", || !b.notes().is_empty());
+    std::thread::sleep(Duration::from_secs(3));
+    let notes = b.notes();
+    assert_eq!(notes.lines().count(), 1, "{notes}");
+    assert!(notes.contains("T-1") && notes.contains("T-2"), "{notes}");
+}
+
+#[test]
+fn the_user_is_told_when_the_lead_no_longer_exists() {
+    let b = Bench::new();
+    b.codex_ticket("T-1", "src/**");
+    b.worker("true");
+    b.run_as(("CODEX_THREAD_ID", "gone"), &["dispatch", "T-1"])
+        .ok();
+    b.eventually("the user is told", || {
+        b.notes().contains("could not be told about T-1")
+    });
+}
+
+#[test]
+fn the_user_is_told_when_a_stopped_lead_cannot_get_its_notice() {
+    let b = Bench::new();
+    b.codex_ticket("T-1", "src/**");
+    b.worker("true");
+    b.lead("lead");
+    let mut state = b.read_state();
+    state["threads"]["lead"]["paused"] = json!(true);
+    b.state(state);
+    b.record("lead", json!({"type": "turn_aborted"}));
+    b.run_as(("CODEX_THREAD_ID", "lead"), &["dispatch", "T-1"])
+        .ok();
+    b.eventually("the user is told", || b.notes().contains("T-1"));
+}
+
+#[test]
+fn a_lead_that_finished_everything_leaves_the_user_alone() {
+    let b = Bench::new();
+    b.codex_ticket("T-1", "src/**");
+    // The lead's own turn, started by the notice, drops the ticket.
+    let program = env!("CARGO_BIN_EXE_arcgentic");
+    b.worker(&format!(
+        "case \"$MESSAGE\" in arcgentic:*) CODEX_THREAD_ID=lead '{program}' cancel T-1;; esac"
+    ));
+    b.lead("lead");
+    b.run_as(("CODEX_THREAD_ID", "lead"), &["dispatch", "T-1"])
+        .ok();
+    b.eventually("the lead cancels", || {
+        b.run(&["status"]).ok().contains("cancelled")
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(b.notes(), "");
+}
+
+#[test]
+fn a_project_registered_through_a_link_is_pointed_out() {
+    let b = Bench::new();
+    assert!(!b.run(&["doctor"]).text.contains("is a link"));
+    let link = b.home.join("shortcut");
+    std::os::unix::fs::symlink(&b.repo, &link).unwrap();
+    b.state(json!({"threads": {}, "projects": [
+        {"id": "p1", "name": "app", "roots": [{"path": link}]}]}));
+    let said = b.run(&["doctor"]).text;
+    assert!(said.contains("\nnote Codex project: \"app\""), "{said}");
+    assert!(said.contains("is a link"), "{said}");
 }
 
 /// Calls tools the way Codex does: one process, one request per line.
@@ -568,11 +710,7 @@ fn a_codex_lead_does_the_whole_ticket_with_tools() {
     b.codex_ticket("T-1", "src/**");
     // Only the worker works; the lead's own turn starts when it is told the result.
     b.worker("case \"$MESSAGE\" in Ticket*) echo x > src/b.txt;; esac");
-    let mut s = b.read_state();
-    s["threads"]["lead"] = json!({"cwd": b.repo, "roots": [], "queue": [], "model": "m",
-        "effort": "low", "permissions": ":workspace", "approvalPolicy": "on-request",
-        "approvalsReviewer": "auto_review"});
-    b.state(s);
+    b.lead("lead");
     let mut m = Mcp::start(&b);
     let on = json!({"folder": b.repo, "ticket": "T-1"});
 

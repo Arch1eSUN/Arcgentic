@@ -227,7 +227,7 @@ impl Tools {
         run(meta, p.folder, move |f| f.collect(&p.ticket)).await
     }
 
-    #[tool(description = "Approve a delivered commit after you read its diff")]
+    #[tool(description = "Approve a delivered commit after you read its diff, or close a review")]
     async fn accept(
         &self,
         meta: RequestMetaObject,
@@ -299,7 +299,7 @@ impl Tools {
         run(meta, p.folder, move |f| f.merge(&p.ticket)).await
     }
 
-    #[tool(description = "Remove the worktree and branch of a merged or cancelled ticket")]
+    #[tool(description = "Remove the worktree and branch of a ticket that is over")]
     async fn clean(
         &self,
         meta: RequestMetaObject,

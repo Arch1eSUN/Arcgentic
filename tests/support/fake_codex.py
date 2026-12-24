@@ -7,6 +7,7 @@ process that created the session never runs. Any other call is a link that the
 app opens; waking a session runs `worker.sh` as the model would work. Once the
 user has stopped a session, its queue waits for `resume <session>`, the app's button.
 An archived session, one whose record is in archived_sessions, takes no messages.
+Called as `osascript -e ...`, it writes the notification to notes.log instead of showing it.
 """
 import json, os, pathlib, subprocess, sys, uuid
 
@@ -158,6 +159,9 @@ if sys.argv[1] == "app-server":
     serve()
 elif sys.argv[1] == "-l":  # osascript, asked whether the app has a window
     print("false" if (HOME / "no-window").exists() else "true")
+elif sys.argv[1] == "-e":
+    with open(HOME / "notes.log", "a") as f:
+        f.write(" | ".join(sys.argv[-2:]) + "\n")
 elif sys.argv[1] == "resume":
     state = load()
     del state["threads"][sys.argv[2]]["paused"]

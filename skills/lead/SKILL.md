@@ -59,11 +59,11 @@ file the ticket names. [references/tickets.md](references/tickets.md) has the fo
 5. `accept`, or `reject` with every point that has to change. After two rejections stop
    and tell the user what the ticket is stuck on.
 6. `merge-plan` gives the order. Merge one at a time; a moved base runs the gates again.
-7. When the last ticket is merged or cancelled, use the `wrap-up` skill.
+7. When every ticket is merged, cancelled or a closed review, use the `wrap-up` skill.
 
 Send a `kind: review` ticket to the other vendor when a mistake would be expensive: data
 migrations, permissions, money, deletion, concurrency. Check its findings before you act
-on them; a reviewer can be wrong too.
+on them; a reviewer can be wrong too. Then close the review with `accept`.
 
 ## Rules
 
@@ -73,6 +73,8 @@ on them; a reviewer can be wrong too.
 - Leave files alone that an unfinished ticket owns.
 - Never regenerate a baseline or snapshot to turn a gate green. `--allow-baseline` is for a
   change you have read and that was intended.
+- When you need the user, end your turn with one clear question. Codex: they get a macOS
+  notification about a minute later, so do not keep the turn open to wait for them.
 - If the user stopped a session, ask what they want before you send anything to it.
 - If the app refuses your `accept` or `merge`, explain it to the user and wait for them.
 - Merging is local. Push, publish or deploy only when the user asked for it.

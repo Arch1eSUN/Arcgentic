@@ -20,7 +20,8 @@ as with any session you start yourself. A review ticket contains the diff under 
 
 - your repository, through Git, and the ticket files and `arcgentic.toml` in it;
 - the session records of the ChatGPT and Claude apps, in `~/.codex` and `~/.claude`. It follows the
-  sessions that work on its tickets. To find a session you started by hand it searches the records that
+  sessions that work on its tickets, and looks whether the Codex session that leads them is still
+  working. To find a session you started by hand it searches the records that
   changed since the ticket was sent for that ticket's reference. It stores nothing from other sessions.
 
 It does not read keychains, password managers, browser profiles or sign-in tokens.
@@ -39,7 +40,9 @@ gate. To delete everything Arcgentic keeps, delete the first two folders.
 ## Background activity
 
 Arcgentic installs no service and starts nothing at login. It runs while a command, a wait you or a
-session started, or a Codex session that uses its tools is running.
+session started, or a Codex session that uses its tools is running. For a Codex lead, one small process
+for each ticket it sent out stays until the result is in and the lead has dealt with it. If the lead
+stops before that, the process shows a macOS notification and ends.
 
 ## Contact
 

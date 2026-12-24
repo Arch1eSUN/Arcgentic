@@ -61,7 +61,7 @@ enum Cmd {
     Status { id: Option<String> },
     /// Commit a finished ticket's work and run its gates on that commit
     Collect { id: String },
-    /// Approve the delivered commit
+    /// Approve a delivered commit, or close a review
     Accept {
         id: String,
         /// The change to a file of known violations was read and is intended
@@ -91,7 +91,7 @@ enum Cmd {
     MergePlan,
     /// Put an accepted ticket on its base branch
     Merge { id: String },
-    /// Remove the worktree and branch of a merged or cancelled ticket
+    /// Remove the worktree and branch of a ticket that is over
     Clean {
         id: String,
         /// Also delete uncommitted or unmerged work
@@ -394,9 +394,11 @@ fn run(command: Cmd) -> Result<ExitCode> {
             }
             let findings = doctor::check(&flow);
             for f in &findings {
-                println!("{} {}", if f.ok { "ok  " } else { "FAIL" }, f.text);
+                println!("{} {}", f.mark, f.text);
             }
-            return Ok(ExitCode::from(u8::from(findings.iter().any(|f| !f.ok))));
+            return Ok(ExitCode::from(u8::from(
+                findings.iter().any(doctor::Finding::failed),
+            )));
         }
         Cmd::Surface
         | Cmd::Lock { .. }

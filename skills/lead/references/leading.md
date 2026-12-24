@@ -80,8 +80,9 @@ arcgentic doctor --live
 arcgentic doctor
 ```
 
-`doctor` prints `ok` or `FAIL` per line and exits with 1 if any line fails. `whole route`
-fails until `doctor --live` has passed on the installed ChatGPT version, so run it again
+`doctor` prints `ok`, `note` or `FAIL` per line and exits with 1 if any line fails. A `note` works
+but costs something: it appears when the Codex project was added through a link to the folder.
+`whole route` fails until `doctor --live` has passed on the installed ChatGPT version, so run it again
 after an app update. Sending tickets to Claude does not depend on the Codex lines.
 
 ## One ticket with a Claude lead
@@ -244,14 +245,14 @@ These rules hold throughout and are not repeated in the table:
 | `arcgentic wait T-001` | command line only | In the background after `dispatch`, `reject`, `send` or `revise` | Nothing more |
 | `arcgentic status` | `status` | To see all tickets, or one in detail with `arcgentic status T-001` (`ticket`) | Nothing more |
 | `arcgentic collect T-001` | `collect` | When a ticket is finished. On a delivered build it only runs the gates again; on a collected review it prints the saved answer | A ticket that is not finished; no changes; files outside `paths`; conflict markers; a switched branch; a commit that a Git hook refuses; a delivered worktree that changed since; a gate the base no longer has |
-| `arcgentic accept T-001` | `accept` | After reading the diff | A ticket that is not delivered; a review; a gate that failed or did not run; a worktree changed since `collect`; a changed baseline or snapshot file without `--allow-baseline` (`allow_baseline`) |
+| `arcgentic accept T-001` | `accept` | After reading the diff, or to close a review whose findings you have dealt with | A ticket that is not delivered; a gate that failed or did not run; a worktree changed since `collect`; a changed baseline or snapshot file without `--allow-baseline` (`allow_baseline`) |
 | `arcgentic reject T-001 --text "Use port 8080."` | `reject` | To send a delivered or accepted ticket back to its session. On the command line, `--file PATH` reads the text from a file | A ticket without a delivery; a third rejection without `--force` (`force`); a blank text |
 | `arcgentic send T-001 --text "Use port 8080."` | `send` | To answer a blocked ticket, or to add something to one that finished and is not collected. On the command line, `--file PATH` works here too | A ticket that is running, not started, delivered, accepted, merged or cancelled; a blank text |
 | `arcgentic revise T-001` | `revise` | After changing the file of a ticket that is out | What `ticket check` refuses; an unchanged file; a merged or cancelled ticket; one whose Claude session is still working; a change to `to`, `kind`, `base`, `model` or `effort` |
-| `arcgentic cancel T-001` | `cancel` | To drop a ticket, or to finish a review | A merged or cancelled ticket |
+| `arcgentic cancel T-001` | `cancel` | To drop a ticket | A merged or cancelled ticket; a closed review |
 | `arcgentic merge-plan` | `merge_plan` | Before merging several accepted tickets. It warns about lower reserved numbers that are not accepted yet | Reservations that demand opposite orders |
-| `arcgentic merge T-001` | `merge` | To put an accepted ticket on its base. It never pushes | A ticket that is not accepted; a worktree changed since `collect`; a conflict or failing gate on a base that moved; work that is already on the base; local files on the base that Git would overwrite |
-| `arcgentic clean T-001` | `clean` | After `cancel`, or when `merge` says the worktree is still there | A ticket that is neither merged nor cancelled; uncommitted or unmerged work without `--force` (`force`) |
+| `arcgentic merge T-001` | `merge` | To put an accepted ticket on its base. It never pushes | A ticket that is not accepted; a review; a worktree changed since `collect`; a conflict or failing gate on a base that moved; work that is already on the base; local files on the base that Git would overwrite |
+| `arcgentic clean T-001` | `clean` | After `cancel`, or when `merge` says the worktree is still there | A ticket that is not over; uncommitted or unmerged work without `--force` (`force`) |
 | `arcgentic gate lint` | command line only | To run one gate in the current folder. It exits with the gate's code, or 1 if a signal ended it | A gate that is not in the folder's `arcgentic.toml` |
 | `arcgentic lock docs-lint -- git status --short` | command line only | To run a command under the same machine-wide lock as a gate. It exits with the command's code, or 1 if a signal ended it | A lock name with other characters than letters, digits, `-`, `_` and `.` |
 | `arcgentic lesson` | `lesson` | When wrapping up, to see which reasons for rejecting came up in more than one ticket | Nothing more |
@@ -266,7 +267,9 @@ These rules hold throughout and are not repeated in the table:
 
 **Reviews.** A ticket with `kind: review` goes through `dispatch`, `wait` and `collect` like any
 other. `collect` prints the reviewer's answer and saves it; `status R-1` shows the file for a review
-called R-1. A review has no commit to accept, so finish with `cancel`.
+called R-1. Check the findings and act on them, then close the review with `accept R-1`. There is
+nothing to merge. If a finding needs an answer from the reviewer, use `reject` instead: its session
+gets your text and goes on.
 
 **Revising a ticket that is being worked on.** Wait until its session is done, if you can. In Codex
 the new version queues behind the current turn. If it does not start within 30 seconds it is taken
@@ -292,6 +295,12 @@ of 30 seconds, and opens a window behind the others so that the session can be s
 - **Approving a Codex lead's `accept` or `merge` that the app's automatic reviewer refused.** The
   reviewer can be wrong, for example when it takes other work on the base for part of the ticket.
   The lead explains the refusal and asks in its own session. It does not look for another way.
+- **Answering a Codex lead that stopped.** A lead that needs the user ends its turn and asks in its
+  own session. If it then stays quiet for a minute and has left a ticket open, the user gets a macOS
+  notification that names the tickets. There is none while the lead only waits for other tickets,
+  a review or the merge order. The notification comes once for each result; it appears under Script
+  Editor, whose notifications have to be allowed in System Settings. A Claude lead
+  gets no such notice: the Claude app shows its sessions that have stopped.
 - **Agreeing to a third rejection.** The lead uses `--force` only after that.
 
 ## When something goes wrong

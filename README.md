@@ -142,7 +142,7 @@ describes both files.
   rounds of the same ticket arrive by themselves.
 - **Press Resume** in a Codex session you stopped, before it takes another message.
 - **Decide.** The lead asks you when a ticket is stuck, when a choice is yours, and before a third
-  rejection.
+  rejection. When a Codex lead has stopped and is waiting for you, you get a macOS notification.
 
 ## When it is not worth it
 
