@@ -199,6 +199,14 @@ impl Flow {
     }
 
     /// Write a ticket for the lead to fill in, and return where it is.
+    pub fn check_report(&self, id: &str) -> Result<String> {
+        let (_, _, problems) = self.check(id)?;
+        if !problems.is_empty() {
+            bail!("{id} is not ready:\n- {}", problems.join("\n- "));
+        }
+        Ok(format!("{id} is ready to dispatch."))
+    }
+
     pub fn new_ticket(&self, title: &str, to: Client) -> Result<PathBuf> {
         self.lead_only()?;
         let _project = self.project_lock()?;

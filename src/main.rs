@@ -10,6 +10,7 @@ mod gate;
 mod git;
 mod globs;
 mod lock;
+mod mcp;
 mod order;
 mod round;
 mod store;
@@ -107,6 +108,9 @@ enum Cmd {
     /// Codex projects
     #[command(subcommand)]
     Project(ProjectCmd),
+    /// The same commands as tools, for a Codex session that leads
+    #[command(subcommand)]
+    Mcp(McpCmd),
     /// In a Claude session: wait to be handed a ticket, then print it
     Next {
         #[arg(long)]
@@ -136,6 +140,18 @@ enum TicketCmd {
     },
     /// List everything that stops a ticket from being sent
     Check { id: String },
+}
+
+#[derive(Subcommand)]
+enum McpCmd {
+    /// Give Codex sessions in this project the arcgentic tools
+    Install {
+        /// In every project, through your own Codex config
+        #[arg(long)]
+        global: bool,
+    },
+    /// Codex starts this itself
+    Serve,
 }
 
 #[derive(Subcommand)]
@@ -248,9 +264,13 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Cmd) -> Result<ExitCode> {
-    // The only command that needs no repository.
+    // These need no repository.
     if let Cmd::Lock { name, command } = command {
         return with_lock(&name, &command);
+    }
+    if let Cmd::Mcp(McpCmd::Serve) = command {
+        mcp::serve()?;
+        return Ok(ExitCode::SUCCESS);
     }
     let dir = std::env::current_dir()?;
     if let Cmd::Surface = command {
@@ -262,12 +282,15 @@ fn run(command: Cmd) -> Result<ExitCode> {
         Cmd::Ticket(TicketCmd::New { title, to }) => {
             flow.new_ticket(&title, to)?.display().to_string()
         }
-        Cmd::Ticket(TicketCmd::Check { id }) => {
-            let (_, _, problems) = flow.check(&id)?;
-            if !problems.is_empty() {
-                bail!("{id} is not ready:\n- {}", problems.join("\n- "));
-            }
-            format!("{id} is ready to dispatch.")
+        Cmd::Ticket(TicketCmd::Check { id }) => flow.check_report(&id)?,
+        Cmd::Mcp(McpCmd::Install { global }) => {
+            let folder = if global {
+                flow.codex.home.clone()
+            } else {
+                // Lead sessions open in the project's folder, so that is where Codex looks.
+                flow.codex.project_for(&flow.root)?.root.join(".codex")
+            };
+            mcp::install(&folder.join("config.toml"))?
         }
         Cmd::Dispatch { id, by_hand } => flow.dispatch(&id, by_hand)?,
         Cmd::Wait { ids, timeout } => {
@@ -335,7 +358,7 @@ fn run(command: Cmd) -> Result<ExitCode> {
             }
             return Ok(ExitCode::from(u8::from(findings.iter().any(|f| !f.ok))));
         }
-        Cmd::Surface | Cmd::Lock { .. } => unreachable!("handled above"),
+        Cmd::Surface | Cmd::Lock { .. } | Cmd::Mcp(McpCmd::Serve) => unreachable!("handled above"),
     };
     println!("{said}");
     Ok(ExitCode::SUCCESS)

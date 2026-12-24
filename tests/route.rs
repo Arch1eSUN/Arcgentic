@@ -1,7 +1,8 @@
 //! The whole life of a ticket against a stand-in for the Codex app.
 
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -181,6 +182,13 @@ impl Bench {
         Said::from(self.command(None).args(args).output().unwrap())
     }
 
+    /// For a session whose queue the app holds: no point in waiting long for a start.
+    fn run_held(&self, args: &[&str]) -> Said {
+        let mut c = self.command(None);
+        c.env("ARCGENTIC_START_LIMIT", "1");
+        Said::from(c.args(args).output().unwrap())
+    }
+
     fn run_as(&self, session: (&str, &str), args: &[&str]) -> Said {
         Said::from(self.command(Some(session)).args(args).output().unwrap())
     }
@@ -338,7 +346,7 @@ fn a_stopped_or_stuck_session_is_blocked_not_finished() {
     );
     b.run(&["collect", "T-1"]).fails("nothing to collect");
     b.worker("echo x > src/b.txt");
-    let said = b.run(&["send", "T-1", "--text", "go on"]).ok();
+    let said = b.run_held(&["send", "T-1", "--text", "go on"]).ok();
     assert!(said.contains("until the user presses Resume"), "{said}");
     assert!(
         b.links()
@@ -536,12 +544,12 @@ fn a_message_the_app_holds_back_is_replaced_or_withdrawn() {
     b.codex_ticket("T-1", "src/**");
     b.worker("exit 9");
     b.run(&["dispatch", "T-1"]).ok();
-    b.run(&["send", "T-1", "--text", "use spaces"]).ok();
+    b.run_held(&["send", "T-1", "--text", "use spaces"]).ok();
     b.ticket(
         "T-1",
         "to: codex\nmodel: m\neffort: low\nbase: main\npaths: [\"src/**\", \"docs/new.md\"]\ngates: [test]",
     );
-    b.run(&["revise", "T-1"]).ok();
+    b.run_held(&["revise", "T-1"]).ok();
     assert_eq!(b.delivered().1, 1, "only the newest version is waiting");
     b.press_resume();
     let (said, waiting) = b.delivered();
@@ -551,7 +559,7 @@ fn a_message_the_app_holds_back_is_replaced_or_withdrawn() {
     );
     assert_eq!(waiting, 0);
 
-    b.run(&["send", "T-1", "--text", "once more"]).ok();
+    b.run_held(&["send", "T-1", "--text", "once more"]).ok();
     let out = b.run(&["cancel", "T-1"]).ok();
     assert!(out.contains("taken back"), "{out}");
     b.press_resume();
@@ -660,4 +668,131 @@ fn a_codex_lead_gets_a_message_when_its_ticket_is_finished() {
     b.eventually("the lead is told", || {
         std::fs::read_to_string(&record).is_ok_and(|r| r.contains("T-1 is finished"))
     });
+}
+
+/// Calls tools the way Codex does: one process, one request per line.
+struct Mcp {
+    child: std::process::Child,
+    lines: std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
+}
+
+impl Mcp {
+    fn start(b: &Bench) -> Self {
+        let mut child = b
+            .command(None)
+            .args(["mcp", "serve"])
+            .current_dir("/")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut m = Self { child, lines };
+        m.ask(
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "capabilities": {},
+                   "clientInfo": {"name": "t", "version": "0"}}),
+        );
+        m.say(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        m
+    }
+
+    fn say(&mut self, message: Value) {
+        writeln!(self.child.stdin.as_mut().unwrap(), "{message}").unwrap();
+    }
+
+    fn ask(&mut self, method: &str, params: Value) -> Value {
+        self.say(json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}));
+        let answer: Value = serde_json::from_str(&self.lines.next().unwrap().unwrap()).unwrap();
+        assert!(answer.get("error").is_none(), "{answer}");
+        answer["result"].clone()
+    }
+
+    /// (it failed, what it said)
+    fn call(&mut self, session: Option<&str>, tool: &str, arguments: Value) -> (bool, String) {
+        let meta = session.map_or(
+            json!({}),
+            |s| json!({"x-codex-turn-metadata": {"thread_id": s}}),
+        );
+        let r = self.ask(
+            "tools/call",
+            json!({"name": tool, "arguments": arguments, "_meta": meta}),
+        );
+        let said = r["content"][0]["text"].as_str().unwrap().to_string();
+        (r["isError"] == true, said)
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn a_codex_lead_does_the_whole_ticket_with_tools() {
+    let b = Bench::new();
+    b.codex_ticket("T-1", "src/**");
+    // Only the worker works; the lead's own turn starts when it is told the result.
+    b.worker("case \"$MESSAGE\" in Ticket*) echo x > src/b.txt;; esac");
+    let mut s = b.read_state();
+    s["threads"]["lead"] = json!({"cwd": b.repo, "roots": [], "queue": [], "model": "m",
+        "effort": "low", "permissions": ":workspace", "approvalPolicy": "on-request",
+        "approvalsReviewer": "auto_review"});
+    b.state(s);
+    let mut m = Mcp::start(&b);
+    let on = json!({"folder": b.repo, "ticket": "T-1"});
+
+    let (failed, said) = m.call(None, "dispatch", on.clone());
+    assert!(failed && said.contains("which session"), "{said}");
+
+    let (failed, said) = m.call(Some("lead"), "dispatch", on.clone());
+    assert!(!failed && said.contains("do not wait or poll"), "{said}");
+    let record = b
+        .home
+        .join("codex/sessions/2026/12/24/rollout-2026-12-24T00-00-00-lead.jsonl");
+    b.eventually("the lead session is told", || {
+        std::fs::read_to_string(&record).is_ok_and(|t| t.contains("T-1 is finished"))
+    });
+
+    // The worker has the same tools in its session, but may not use these.
+    let s = b.read_state();
+    let threads = s["threads"].as_object().unwrap();
+    let worker = threads.keys().find(|k| *k != "lead").unwrap();
+    let (failed, said) = m.call(Some(worker), "collect", on.clone());
+    assert!(failed && said.contains("only the lead"), "{said}");
+
+    for tool in ["collect", "accept", "merge"] {
+        let (failed, said) = m.call(Some("lead"), tool, on.clone());
+        assert!(!failed, "{tool}: {said}");
+    }
+    assert_eq!(b.git(&["show", "main:src/b.txt"]), "x");
+}
+
+#[test]
+fn the_tools_are_added_to_a_config_without_touching_the_rest() {
+    let b = Bench::new();
+    let file = b.repo.join(".codex/config.toml");
+    let before = "# mine\nmodel = \"m\"\n\n[mcp_servers.other]\ncommand = \"x\"\n";
+    b.write(".codex/config.toml", before);
+    b.run(&["mcp", "install"]).ok();
+    let now = std::fs::read_to_string(&file).unwrap();
+    assert!(now.starts_with(before), "{now}");
+    assert!(
+        now.contains("[mcp_servers.arcgentic]\n") && now.contains("args = [\"mcp\", \"serve\"]")
+    );
+    assert!(b.run(&["mcp", "install"]).ok().contains("Already"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), now);
+
+    std::fs::write(&file, now.replace("3600", "5")).unwrap();
+    b.run(&["mcp", "install"]).fails("remove that section");
+    std::fs::write(&file, "mcp_servers = {}\n").unwrap();
+    b.run(&["mcp", "install"]).fails("by hand");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "mcp_servers = {}\n"
+    );
+    b.run(&["mcp", "install", "--global"]).ok();
+    assert!(b.home.join("codex/config.toml").exists());
 }
