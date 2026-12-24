@@ -1589,10 +1589,12 @@ impl Flow {
              command, do not rename this session. Reply with exactly this line:\n\
              RESULT ticket={ID} status=done"
         );
+        // Before `send`, which opens the app: afterwards a cold start looks like a warm one.
+        let limit = start_limit();
         self.codex.send(&session, &reference, &text)?;
         let round = self
             .codex
-            .wait_started(&session, &reference, ID, start_limit())?
+            .wait_started(&session, &reference, ID, limit)?
             .context("the app did not start the session in time")?;
         let wrong = round
             .context
