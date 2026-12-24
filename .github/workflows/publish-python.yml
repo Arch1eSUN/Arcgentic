@@ -1,4 +1,4 @@
-name: Publish Python toolkit
+name: Publish to PyPI
 
 "on":
   release:
@@ -7,31 +7,42 @@ name: Publish Python toolkit
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build the wheel
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build one wheel for both kinds of Mac
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          pipx run --spec "maturin>=1.17,<2" maturin build --release --locked --target universal2-apple-darwin --out dist
+      # No source package on purpose: 3.x runs on macOS only, and without one pip on
+      # other systems stays on 2.x instead of failing to build this.
+      - name: Install and start it
+        run: |
+          pipx install dist/*.whl
+          arcgentic --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
   publish:
-    name: Build and publish arcgentic toolkit
+    name: Publish
+    needs: [check, build]
+    # The publishing action is a container, which only runs on Linux.
     runs-on: ubuntu-latest
     environment: pypi
-
+    permissions:
+      id-token: write
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/download-artifact@v4
         with:
-          python-version: "3.13"
-
-      - name: Install build frontend
-        run: python -m pip install --upgrade build
-
-      - name: Build distributions
-        working-directory: toolkit
-        run: python -m build
-
-      - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: toolkit/dist/
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

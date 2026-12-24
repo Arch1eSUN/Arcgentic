@@ -1,0 +1,29 @@
+# Wheels for PyPI. The program is Rust; Python only installs it.
+[build-system]
+requires = ["maturin>=1.17,<2"]
+build-backend = "maturin"
+
+[project]
+name = "arcgentic"
+dynamic = ["version"]
+description = "Tickets between coding agents: one lead session splits the work, visible desktop sessions do it"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.8"
+authors = [{ name = "Arc Studio" }]
+keywords = ["ai-coding", "codex", "claude-code", "agentic-workflow", "multi-agent", "code-review"]
+classifiers = [
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Programming Language :: Rust",
+  "Topic :: Software Development",
+]
+
+[project.urls]
+Homepage = "https://github.com/Arch1eSUN/Arcgentic"
+Issues = "https://github.com/Arch1eSUN/Arcgentic/issues"
+
+[tool.maturin]
+bindings = "bin"

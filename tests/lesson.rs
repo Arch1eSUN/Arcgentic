@@ -8,7 +8,8 @@ use bench::Bench;
 /// Deliver `id` and send it back with this reason.
 fn reject(b: &Bench, id: &str, why: &str) {
     b.codex_ticket(id, &format!("src/{id}/**"));
-    b.worker(&format!("mkdir -p src/{id}; date > src/{id}/x"));
+    // Different every time: the next round starts as soon as this one is rejected.
+    b.worker(&format!("mkdir -p src/{id}; uuidgen > src/{id}/x"));
     b.run(&["dispatch", id]).ok();
     b.run(&["collect", id]).ok();
     b.run(&["reject", id, "--text", why]).ok();
@@ -51,7 +52,6 @@ fn a_reason_that_returns_in_another_ticket_is_shown_with_its_tickets() {
 fn the_same_ticket_twice_is_not_a_pattern() {
     let b = Bench::new();
     reject(&b, "T-1", "The port is hard-coded.");
-    b.worker("date +%N > src/T-1/x");
     b.run(&["collect", "T-1"]).ok();
     b.run(&["reject", "T-1", "--text", "The port is still hard-coded."])
         .ok();

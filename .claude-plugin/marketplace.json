@@ -9,12 +9,9 @@
   "plugins": [
     {
       "name": "arcgentic",
-      "source": {
-        "source": "github",
-        "repo": "Arch1eSUN/Arcgentic"
-      },
-      "description": "Moirai-derived gated engineering workflow for AI coding with V2 fixed-role orchestration.",
-      "version": "2.2.1",
+      "source": "./",
+      "description": "One lead session splits the work into tickets; visible Codex and Claude sessions do them; gates and your lead decide what gets merged.",
+      "version": "3.0.0-beta.0",
       "author": {
         "name": "Arc Studio"
       },
@@ -22,11 +19,12 @@
       "repository": "https://github.com/Arch1eSUN/Arcgentic",
       "license": "MIT",
       "keywords": [
-        "agentic-harness",
-        "round-driven-development",
-        "external-audit",
-        "reference-first",
-        "lesson-codification"
+        "ai-coding",
+        "agentic-workflow",
+        "multi-agent",
+        "codex",
+        "claude-code",
+        "code-review"
       ],
       "category": "productivity"
     }

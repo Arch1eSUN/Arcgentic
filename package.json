@@ -1,7 +1,7 @@
 {
   "name": "arcgentic",
-  "version": "2.2.1",
-  "description": "Moirai-derived gated engineering workflow for AI coding with verified Codex V2 orchestration.",
+  "version": "3.0.0-beta.0",
+  "description": "Tickets between coding agents: one lead session splits the work, visible desktop sessions do it",
   "license": "MIT",
   "author": "Arc Studio",
   "homepage": "https://github.com/Arch1eSUN/Arcgentic",
@@ -17,31 +17,24 @@
     "codex",
     "claude-code",
     "agentic-workflow",
-    "external-audit",
-    "software-engineering",
+    "multi-agent",
+    "code-review",
     "orchestration"
   ],
   "bin": {
-    "arcgentic": "bin/arcgentic.js"
+    "arcgentic": "bin/arcgentic"
   },
   "files": [
-    "agents/",
-    "bin/",
-    "hooks/",
-    "schema/",
-    "scripts/",
-    "skills/",
-    "templates/",
-    ".claude-plugin/",
-    ".codex-plugin/",
-    ".mcp.json",
-    "plugin.json",
-    "openclaw.plugin.json",
-    "README.md",
-    "README.zh-CN.md",
-    "LICENSE"
+    "bin/arcgentic"
   ],
-  "engines": {
-    "node": ">=18"
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64",
+    "x64"
+  ],
+  "scripts": {
+    "prepack": "packaging/universal.sh bin/arcgentic"
   }
 }

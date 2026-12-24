@@ -28,17 +28,15 @@ dist/
 build/
 *.egg-info/
 
-# Dogfood state (gitignore by default; projects opt-in to committing it)
+# State of arcgentic 2.x
 .agentic-rounds/
 
-# Local-only references (huge, gitignored per arcgentic ref-first discipline)
-references/
-# But skill reference docs inside the plugin itself ARE tracked
-!skills/*/references/
-!skills/*/references/**
+# Local copies of reference repositories
+/references/
 
 # Agensi upload artifact (rebuilt from packaging/agensi/arcgentic/)
 packaging/agensi/dist/
 
-# Rust build output
+# Rust build output, and the program inside the npm package
 /target/
+/bin/

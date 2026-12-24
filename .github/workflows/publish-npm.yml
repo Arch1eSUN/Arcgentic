@@ -1,4 +1,4 @@
-name: Publish npm bundle
+name: Publish to npm
 
 "on":
   release:
@@ -7,28 +7,35 @@ name: Publish npm bundle
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
   publish:
-    name: Build and publish arcgentic npm bundle
-    runs-on: ubuntu-latest
+    name: Build and publish
+    needs: check
+    runs-on: macos-latest
     environment: npm
-
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
-
-      - name: Verify npm bundle
+      - name: Pack, install and start it
         run: |
-          node bin/arcgentic.js --help
-          npm pack --dry-run
-
-      - name: Publish to npm
-        run: npm publish --access public
+          npm pack
+          npm install --global ./arcgentic-*.tgz
+          arcgentic --version
+      # A beta must not become what `npm install arcgentic` gives everyone.
+      - name: Publish
+        run: |
+          case "$(node -p 'require("./package.json").version')" in
+            *-*) tag=beta ;;
+            *) tag=latest ;;
+          esac
+          npm publish ./arcgentic-*.tgz --access public --tag "$tag"
