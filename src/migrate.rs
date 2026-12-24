@@ -430,7 +430,7 @@ pub fn instead(command: &str) -> Option<&'static str> {
             "nothing replaces it; 2.x still has it: pipx install 'arcgentic<3'"
         }
         "install-codex-local" | "bundle-root" => {
-            "install the plugin: codex plugin marketplace add Arch1eSUN/Arcgentic@v3"
+            "install the plugin: codex plugin marketplace add Arch1eSUN/Arcgentic"
         }
         "python" => "arcgentic is one program now, so leave out `python --`",
         _ => return None,

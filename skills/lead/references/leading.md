@@ -16,13 +16,13 @@ arcgentic runs on macOS and expects both apps in `/Applications`.
 **1. Install the program.** With pipx:
 
 ```bash
-pipx install 'arcgentic>=3.0.0b0'
+pipx install arcgentic
 ```
 
 or with npm:
 
 ```bash
-npm install -g 'arcgentic@>=3.0.0-beta.0'
+npm install -g arcgentic
 ```
 
 Then:

@@ -3,8 +3,8 @@
 Copy for the free Agensi listing. Upload artifact:
 `packaging/agensi/dist/arcgentic-agensi.zip` (SKILL.md + LICENSE at the root).
 
-The text here and in `arcgentic/SKILL.md` describes 3.0. Upload it when 3.0.0 is out, not during the
-beta: until then the published listing describes 2.x, which is what a plain install gives.
+The text here and in `arcgentic/SKILL.md` describes 3.0. Upload it once 3.0.0 is on PyPI and npm: until
+then the published listing describes 2.x, which is what a plain install gives.
 
 Rebuild the zip after editing `arcgentic/SKILL.md`:
 

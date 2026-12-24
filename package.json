@@ -1,6 +1,6 @@
 {
   "name": "arcgentic",
-  "version": "3.0.0-beta.0",
+  "version": "3.0.0",
   "description": "Tickets between coding agents: one lead session splits the work, visible desktop sessions do it",
   "license": "MIT",
   "author": "Arc Studio",

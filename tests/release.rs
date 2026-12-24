@@ -27,6 +27,26 @@ fn every_package_has_the_version_of_the_program() {
 }
 
 #[test]
+fn a_final_version_sends_nobody_to_a_beta() {
+    if env!("CARGO_PKG_VERSION").contains('-') {
+        return;
+    }
+    for file in [
+        "README.md",
+        "README.zh-CN.md",
+        "skills/lead/SKILL.md",
+        "skills/lead/references/leading.md",
+        "packaging/agensi/arcgentic/SKILL.md",
+        "src/migrate.rs",
+    ] {
+        let text = std::fs::read_to_string(root().join(file)).unwrap();
+        for beta in ["Arcgentic@v3", "blob/v3/", "3.0.0b", "3.0.0-beta"] {
+            assert!(!text.contains(beta), "{file} still has {beta}");
+        }
+    }
+}
+
+#[test]
 fn every_skill_can_be_loaded_and_its_links_lead_somewhere() {
     let mut names = Vec::new();
     for entry in std::fs::read_dir(root().join("skills")).unwrap() {

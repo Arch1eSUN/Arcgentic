@@ -17,7 +17,7 @@ and what to do when something goes wrong. Read the part you need when you need i
 ## Before the first ticket in a project
 
 1. `arcgentic --version` prints 3.x. If it is missing, ask the user to install it with
-   `pipx install 'arcgentic>=3.0.0b0'` or `npm install -g 'arcgentic@>=3.0.0-beta.0'`.
+   `pipx install arcgentic` or `npm install -g arcgentic`.
 2. `arcgentic surface` lists the checks the project already has. Build gates from those.
 3. Without an `arcgentic.toml`, propose one. Gates and owners are the user's decision.
    If there is a `.agentic-rounds` folder, `arcgentic migrate` writes a first version.

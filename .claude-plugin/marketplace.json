@@ -11,7 +11,7 @@
       "name": "arcgentic",
       "source": "./",
       "description": "One lead session splits the work into tickets; visible Codex and Claude sessions do them; gates and your lead decide what gets merged.",
-      "version": "3.0.0-beta.0",
+      "version": "3.0.0",
       "author": {
         "name": "Arc Studio"
       },

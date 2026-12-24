@@ -51,5 +51,5 @@ They are defined in `arcgentic.toml`. Without an installed `arcgentic`, use `car
 ## Releasing
 
 The version is in `Cargo.toml`, `package.json` and the three plugin manifests; `tests/release.rs`
-fails when they differ. Steps are in `docs/releases/`. Pushing, tagging and publishing are the
+fails when they differ. The steps are in `docs/releases/README.md`. Pushing, tagging and publishing are the
 owner's decision each time.

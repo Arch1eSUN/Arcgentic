@@ -7,7 +7,7 @@
 > **一个会话当主控：把工作拆成工单，派给你看得见的 Codex 和 Claude 会话，
 > 只合并通过了项目门禁、并且主控自己读过的改动。**
 
-**English -> [README.md](https://github.com/Arch1eSUN/Arcgentic/blob/v3/README.md)**
+**English -> [README.md](https://github.com/Arch1eSUN/Arcgentic/blob/main/README.md)**
 
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Arch1eSUN/Arcgentic/blob/main/LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/arcgentic.svg)](https://pypi.org/project/arcgentic/)
@@ -55,21 +55,21 @@ Claude 会话能当主控，Codex 会话也能。两边都可以把工单派给�
 **1. 装程序。** 用 pipx：
 
 ```bash
-pipx install 'arcgentic>=3.0.0b0'
+pipx install arcgentic
 ```
 
 或者用 npm：
 
 ```bash
-npm install -g 'arcgentic@>=3.0.0-beta.0'
+npm install -g arcgentic
 ```
 
-两种装法装的是同一个程序。要写明版本，是因为 3.0 还是测试版，只写 `arcgentic` 装到的仍是 2.x。
+两种装法装的是同一个程序。
 
 **2. 装 skill。** 它们教会话怎么当主控、怎么干活、怎么审查、怎么收尾。Claude Code 里：
 
 ```bash
-claude plugin marketplace add Arch1eSUN/Arcgentic@v3
+claude plugin marketplace add Arch1eSUN/Arcgentic
 ```
 
 ```bash
@@ -79,14 +79,12 @@ claude plugin install arcgentic@arc-studio
 Codex 里：
 
 ```bash
-codex plugin marketplace add Arch1eSUN/Arcgentic@v3
+codex plugin marketplace add Arch1eSUN/Arcgentic
 ```
 
 ```bash
 codex plugin add arcgentic@arc-studio
 ```
-
-`@v3` 是测试版所在的分支，不写的话装到的是 2.x 的 skill。
 
 **3. 写下项目的检查。** 在仓库根目录放一个 `arcgentic.toml` 并提交：
 
@@ -127,9 +125,9 @@ arcgentic accept T-001
 arcgentic merge T-001
 ```
 
-[主控手册](https://github.com/Arch1eSUN/Arcgentic/blob/v3/skills/lead/references/leading.md)（英文）完整走一遍一张工单，
+[主控手册](https://github.com/Arch1eSUN/Arcgentic/blob/main/skills/lead/references/leading.md)（英文）完整走一遍一张工单，
 列出全部命令，以及出问题时怎么办。
-[工单和 arcgentic.toml](https://github.com/Arch1eSUN/Arcgentic/blob/v3/skills/lead/references/tickets.md)（英文）说明这两种文件的写法。
+[工单和 arcgentic.toml](https://github.com/Arch1eSUN/Arcgentic/blob/main/skills/lead/references/tickets.md)（英文）说明这两种文件的写法。
 
 ## 哪些事还得你来
 
@@ -146,8 +144,8 @@ arcgentic merge T-001
 
 - **派给 Codex 的路线用到了 ChatGPT 应用里没有公开说明的接口，** 应用更新后可能失效。
   `arcgentic doctor --live` 会用一次很小的 Codex 调用检查整条路线。如果断了，`dispatch --by-hand` 会预填好会话，由你按发送。
-- **3.0 还是测试版。** 它是用自己的工单做出来的：Claude 派给 Codex、Codex 派给 Claude、三张工单并行都跑过，
-  但还没在很多别的项目里用过。
+- **3.0 还很新。** 它是用自己的工单做出来的，之后又在另一个更大的项目里用过：Claude 派给 Codex、Codex 派给 Claude、
+  并行、审查、退回修改都跑过。但还没在很多别的项目里用过。
 - **干活的 Codex 会话只能写自己的工作目录和系统临时目录，** 但能读这台 Mac 上的其他文件。干活的 Claude 会话用的是你在应用里
   选的权限模式，Arcgentic 设置不了。
 
@@ -160,7 +158,7 @@ arcgentic migrate
 ```
 
 它把这一轮转成工单草稿，把原来的检查转成门禁，说明哪些没法搬过来，并且不改动你的 2.x 文件。
-旧命令会提示该换成什么。完整对照见[发布说明](https://github.com/Arch1eSUN/Arcgentic/blob/v3/docs/releases/v3.0.0-beta.md)（英文）。
+旧命令会提示该换成什么。完整对照见[发布说明](https://github.com/Arch1eSUN/Arcgentic/blob/main/docs/releases/v3.0.0.md)（英文）。
 
 ## 它从哪里来
 

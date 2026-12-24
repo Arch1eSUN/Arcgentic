@@ -7,7 +7,7 @@
 > **One session leads. It splits the work into tickets, hands them to Codex and Claude sessions
 > you can watch, and merges only what passed your checks and its own reading.**
 
-**中文文档 -> [README.zh-CN.md](https://github.com/Arch1eSUN/Arcgentic/blob/v3/README.zh-CN.md)**
+**中文文档 -> [README.zh-CN.md](https://github.com/Arch1eSUN/Arcgentic/blob/main/README.zh-CN.md)**
 
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Arch1eSUN/Arcgentic/blob/main/LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/arcgentic.svg)](https://pypi.org/project/arcgentic/)
@@ -59,22 +59,21 @@ A Claude session can lead, and so can a Codex session. Either can send tickets t
 **1. The program.** With pipx:
 
 ```bash
-pipx install 'arcgentic>=3.0.0b0'
+pipx install arcgentic
 ```
 
 or with npm:
 
 ```bash
-npm install -g 'arcgentic@>=3.0.0-beta.0'
+npm install -g arcgentic
 ```
 
-Both install the same program. The version is spelled out because plain `arcgentic` still gives
-you 2.x while 3.0 is a beta.
+Both install the same program.
 
 **2. The skills,** which teach a session how to lead, work, review and wrap up. In Claude Code:
 
 ```bash
-claude plugin marketplace add Arch1eSUN/Arcgentic@v3
+claude plugin marketplace add Arch1eSUN/Arcgentic
 ```
 
 ```bash
@@ -84,14 +83,12 @@ claude plugin install arcgentic@arc-studio
 In Codex:
 
 ```bash
-codex plugin marketplace add Arch1eSUN/Arcgentic@v3
+codex plugin marketplace add Arch1eSUN/Arcgentic
 ```
 
 ```bash
 codex plugin add arcgentic@arc-studio
 ```
-
-`@v3` is the branch of the beta. Without it you get the skills of 2.x.
 
 **3. Your project's checks.** Put an `arcgentic.toml` at the root of the repository and commit it:
 
@@ -131,9 +128,9 @@ arcgentic accept T-001
 arcgentic merge T-001
 ```
 
-[Leading with arcgentic](https://github.com/Arch1eSUN/Arcgentic/blob/v3/skills/lead/references/leading.md)
+[Leading with arcgentic](https://github.com/Arch1eSUN/Arcgentic/blob/main/skills/lead/references/leading.md)
 goes through a whole ticket, every command and what to do when something goes wrong.
-[Tickets and arcgentic.toml](https://github.com/Arch1eSUN/Arcgentic/blob/v3/skills/lead/references/tickets.md)
+[Tickets and arcgentic.toml](https://github.com/Arch1eSUN/Arcgentic/blob/main/skills/lead/references/tickets.md)
 describes both files.
 
 ## What still needs you
@@ -154,8 +151,9 @@ finish in a few minutes belongs in the session you are in.
 - **The Codex route relies on parts of the ChatGPT app that OpenAI has not documented,** so an app
   update can break it. `arcgentic doctor --live` checks the whole route with one small Codex turn.
   If it is broken, `dispatch --by-hand` fills in the session and you press send.
-- **3.0 is a beta.** It was built with its own tickets: Claude leading Codex, Codex leading Claude,
-  and three tickets in parallel. It has not been through many other projects yet.
+- **3.0 is young.** It was built with its own tickets and then used on a second, larger project: Claude
+  leading Codex, Codex leading Claude, tickets in parallel, reviews and work sent back. It has not been
+  through many other projects yet.
 - **A Codex worker can only write to its own worktree and temporary folders,** but it can read the
   rest of your Mac. A Claude worker has the permissions of the mode selected in the app; Arcgentic cannot set them.
 
@@ -170,7 +168,7 @@ arcgentic migrate
 
 It turns the round into a ticket draft and its check into a gate, says what it could not carry over
 and leaves your 2.x files as they are. The old commands print what replaced them. The
-[release notes](https://github.com/Arch1eSUN/Arcgentic/blob/v3/docs/releases/v3.0.0-beta.md) have
+[release notes](https://github.com/Arch1eSUN/Arcgentic/blob/main/docs/releases/v3.0.0.md) have
 the full list.
 
 ## Where it came from
