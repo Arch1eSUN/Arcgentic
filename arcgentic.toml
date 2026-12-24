@@ -1,0 +1,12 @@
+# How arcgentic works on this repository. Tickets cannot change this file.
+tickets_dir = "docs/tickets"
+
+[worktree]
+# Outside the sandbox, so the first build does not happen inside a session.
+setup = 'PATH="$HOME/.cargo/bin:$PATH" cargo test --quiet --no-run'
+
+[gates.lint]
+run = 'PATH="$HOME/.cargo/bin:$PATH" && cargo fmt --check && cargo clippy --quiet --all-targets -- -D warnings'
+
+[gates.test]
+run = 'PATH="$HOME/.cargo/bin:$PATH" cargo test'
