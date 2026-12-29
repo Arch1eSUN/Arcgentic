@@ -12,7 +12,6 @@
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Arch1eSUN/Arcgentic/blob/main/LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/arcgentic.svg)](https://pypi.org/project/arcgentic/)
 [![npm](https://img.shields.io/npm/v/arcgentic.svg)](https://www.npmjs.com/package/arcgentic)
-[![MCPVault](https://mcpvault.io/badge/arcgentic.svg)](https://mcpvault.io/servers/arcgentic/health?utm_source=external_badge&utm_medium=referral&utm_campaign=mcp_health_report)
 
 你在 Claude 里定好了方案，后端想交给 Codex，界面留给 Claude，最后还得有人检查两边。没有工具的话，
 你得在两个应用之间来回搬提示词和结果，而「做完了」只是某个助手自己说的。

@@ -12,7 +12,6 @@
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Arch1eSUN/Arcgentic/blob/main/LICENSE)
 [![PyPI](https://img.shields.io/pypi/v/arcgentic.svg)](https://pypi.org/project/arcgentic/)
 [![npm](https://img.shields.io/npm/v/arcgentic.svg)](https://www.npmjs.com/package/arcgentic)
-[![MCPVault](https://mcpvault.io/badge/arcgentic.svg)](https://mcpvault.io/servers/arcgentic/health?utm_source=external_badge&utm_medium=referral&utm_campaign=mcp_health_report)
 
 You plan something in Claude. The backend should go to Codex, the interface should stay with
 Claude, and someone has to check both. Without a tool you carry prompts and results between two
