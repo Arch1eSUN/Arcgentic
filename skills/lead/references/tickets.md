@@ -41,8 +41,9 @@ The guide gives the command and its expected output.
 ```
 
 To start from a draft, run `arcgentic ticket new "Document local setup" --to codex`.
-It uses the current branch and all local gate names. Fill in the paths, sections and
-blank Codex settings. A Claude draft omits those settings. IDs start at `T-001`.
+It uses the current branch and all local gate names. Fill in the paths, the sections and
+the blank `model` and `effort`, which a Claude ticket may leave empty. The draft has a blank
+`type` as well if [your names for sessions](leading.md#setup-once-per-project) need it. IDs start at `T-001`.
 The generator increments the largest numeric suffix across stored IDs and parseable
 ticket files, keeping its prefix and minimum digit width.
 
@@ -55,9 +56,10 @@ ticket files, keeping its prefix and minimum digit width.
 | `id` | Both | Unique ticket identifier used by the CLI | `T-001` |
 | `title` | Both | Short description | `Document local setup` |
 | `kind` | Optional | Defaults to `build` | `review` |
+| `type` | Builds, if your names for sessions have `{type}` | `FEA` feature, `DES` design, `FIX` bug fix, `OPT` improvement, `REL` release, `EXP` exploration, `DOC` documentation or `RES` research. A review takes it from its target | `DOC` |
 | `to` | Both | Recipient, either `codex` or `claude` | `codex` |
-| `model` | Codex, both kinds | Model identifier | `gpt-6.3-astra` |
-| `effort` | Codex, both kinds | Reasoning effort | `low` |
+| `model` | Codex, both kinds | Model identifier; `arcgentic models` lists them. Empty for Claude: the model selected in the app | `gpt-6.3-astra` |
+| `effort` | Codex, both kinds | Reasoning effort. For Claude `low`, `medium`, `high`, `xhigh`, `max` or empty | `low` |
 | `base` | Builds, both clients | Branch to build from and merge into | `main` |
 | `paths` | Builds, both clients | Allowed file patterns, defaults to `[]` | `["docs/**"]` |
 | `depends_on` | Optional | IDs that must already be merged, defaults to `[]` | `[T-001]` |
@@ -152,6 +154,8 @@ tickets and the current ID.
 | Invalid ID | Use one or more ASCII letters, one hyphen and one or more ASCII digits, such as `QA-7`. |
 | Missing or empty section | Restore each required heading outside fences and fill its first occurrence. |
 | Missing or empty Codex model or effort | Supply both nonempty strings, including for reviews. |
+| Effort that Claude does not have | Use one of the five levels, or leave it empty. |
+| Unknown `type`, or none although your names for sessions need one | Use one of the eight codes above. |
 | Dependency absent or unmerged | Correct the ID or wait for merge. Remove self-dependencies. A delivery alone is insufficient. |
 | Build lacks a nonempty base | Name the intended branch. |
 | Build has no gates or an unknown gate | List at least one gate and ensure every name exists on the base. |

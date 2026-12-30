@@ -9,7 +9,11 @@ The ticket file holds everything: what to look at, the original ticket, the diff
 gate results. The lead decides what happens with your findings, so each one has to stand
 on its own.
 
-**Change nothing.** To try something out, work in a copy in a temporary folder and delete
+If the message asks for `arcgentic begin`, run it first and make the calls it prints. They set this
+session's name by the user's own rule, and the ticket's model and effort. The app may ask the user,
+and their answer decides.
+
+**Change nothing** in the project. To try something out, work in a copy in a temporary folder and delete
 that folder before your last message, build output included. If the sandbox does not let
 you write, judge from the code and say so.
 

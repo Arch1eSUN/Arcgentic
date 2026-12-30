@@ -1,6 +1,6 @@
 # Arcgentic Privacy Policy
 
-Effective date: 2026-12-24, for Arcgentic 3.x
+Effective date: 2026-12-30, for Arcgentic 3.1 and later 3.x
 
 Arcgentic is a program that runs on your Mac, and a set of skills for Codex and Claude Code.
 
@@ -21,8 +21,13 @@ as with any session you start yourself. A review ticket contains the diff under 
 - your repository, through Git, and the ticket files and `arcgentic.toml` in it;
 - the session records of the ChatGPT and Claude apps, in `~/.codex` and `~/.claude`. It follows the
   sessions that work on its tickets, and looks whether the Codex session that leads them is still
-  working. To find a session you started by hand it searches the records that
-  changed since the ticket was sent for that ticket's reference. It stores nothing from other sessions.
+  working. To find a session you started by hand it searches the records that were
+  created since the ticket was sent for that ticket's reference. It stores nothing from other sessions;
+- the lists of sessions that both apps keep, for Claude the files in
+  `~/Library/Application Support/Claude/claude-code-sessions`: names, folders, times and the selected
+  model and effort. It uses them to number new sessions by your naming rule, to list models, and to
+  show how a ticket's own session is set. It never changes these files;
+- your own settings in `~/Library/Application Support/Arcgentic/config.toml`, if you made that file.
 
 It does not read keychains, password managers, browser profiles or sign-in tokens.
 

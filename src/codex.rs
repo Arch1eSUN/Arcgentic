@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
+use crate::names::Listed;
 use crate::round::{Phase, Round};
 use crate::store::now_ms;
 
@@ -24,7 +25,7 @@ const ARCHIVED: &str = "archived_sessions";
 
 /// Methods and the parameters we rely on; `doctor` checks them against the
 /// interface the installed app describes.
-pub const NEEDED: [(&str, &str, &[&str]); 11] = [
+pub const NEEDED: [(&str, &str, &[&str]); 13] = [
     ("project/list", "ProjectListParams", &["cursor", "limit"]),
     (
         "project/create",
@@ -33,11 +34,31 @@ pub const NEEDED: [(&str, &str, &[&str]); 11] = [
     ),
     ("model/list", "ModelListParams", &["cursor"]),
     (
+        "thread/list",
+        "ThreadListParams",
+        &["cursor", "limit", "projectId", "archived"],
+    ),
+    (
         "thread/start",
         "ThreadStartParams",
         &[
             "cwd",
             "projectId",
+            "runtimeWorkspaceRoots",
+            "permissions",
+            "model",
+            "approvalPolicy",
+            "approvalsReviewer",
+            "config",
+        ],
+    ),
+    (
+        "thread/fork",
+        "ThreadForkParams",
+        &[
+            "threadId",
+            "excludeTurns",
+            "cwd",
             "runtimeWorkspaceRoots",
             "permissions",
             "model",
@@ -203,16 +224,16 @@ impl Server {
     }
 
     /// Every page of a `*/list` method.
-    fn list(&mut self, method: &str) -> Result<Vec<Value>> {
+    fn list(&mut self, method: &str, mut params: Value) -> Result<Vec<Value>> {
         let mut all = Vec::new();
-        let mut cursor = Value::Null;
+        params["limit"] = 100.into();
         loop {
-            let mut page = self.call(method, json!({"cursor": cursor, "limit": 100}))?;
+            let mut page = self.call(method, params.clone())?;
             if let Value::Array(rows) = page["data"].take() {
                 all.extend(rows);
             }
-            cursor = page["nextCursor"].take();
-            if cursor.is_null() {
+            params["cursor"] = page["nextCursor"].take();
+            if params["cursor"].is_null() {
                 return Ok(all);
             }
         }
@@ -277,7 +298,7 @@ impl Session<'_> {
 
 impl Codex {
     pub fn projects(&self) -> Result<Vec<Project>> {
-        let rows = Server::start(&self.bin)?.list("project/list")?;
+        let rows = Server::start(&self.bin)?.list("project/list", json!({}))?;
         Ok(rows
             .iter()
             .flat_map(|p| {
@@ -318,25 +339,29 @@ impl Codex {
         })
     }
 
+    /// Every model the account has, with the efforts it takes.
+    pub fn models(&self) -> Result<Vec<(String, Vec<String>)>> {
+        let rows = Server::start(&self.bin)?.list("model/list", json!({}))?;
+        let efforts = |m: &Value| {
+            let all = m["supportedReasoningEfforts"].as_array().into_iter();
+            all.flatten().map(|e| text(&e["reasoningEffort"])).collect()
+        };
+        Ok(rows
+            .iter()
+            .map(|m| (text(&m["model"]), efforts(m)))
+            .collect())
+    }
+
     /// Refuse a model or effort the account does not have before anything is created.
     pub fn check_model(&self, model: &str, effort: &str) -> Result<()> {
-        let models = Server::start(&self.bin)?.list("model/list")?;
-        let Some(found) = models
-            .iter()
-            .find(|m| m["model"] == model || m["id"] == model)
-        else {
-            let known: Vec<String> = models.iter().map(|m| text(&m["model"])).collect();
+        let models = self.models()?;
+        let Some((_, efforts)) = models.iter().find(|(name, _)| name == model) else {
+            let known: Vec<&str> = models.iter().map(|(name, _)| name.as_str()).collect();
             bail!(
                 "Codex has no model `{model}`; it offers {}",
                 known.join(", ")
             );
         };
-        let efforts: Vec<String> = found["supportedReasoningEfforts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|e| text(&e["reasoningEffort"]))
-            .collect();
         if !efforts.is_empty() && !efforts.iter().any(|e| e == effort) {
             bail!(
                 "{model} has no effort `{effort}`; it offers {}",
@@ -346,9 +371,27 @@ impl Codex {
         Ok(())
     }
 
+    /// The project's sessions, archived ones included.
+    pub fn sessions_in(&self, project: &Project) -> Result<Vec<Listed>> {
+        let mut server = Server::start(&self.bin)?;
+        let mut all = Vec::new();
+        for archived in [false, true] {
+            let of = json!({"projectId": project.id, "archived": archived});
+            all.extend(server.list("thread/list", of)?);
+        }
+        Ok(all
+            .iter()
+            .map(|t| Listed {
+                created_ms: t["createdAt"].as_i64().unwrap_or_default() * 1000,
+                name: text(&t["name"]),
+            })
+            .collect())
+    }
+
     /// Create the session and prove, from a second process, that its settings held.
-    pub fn open_session(&self, s: &Session) -> Result<String> {
-        let id = self.create_session(s)?;
+    /// `from`: a session to copy, with everything that was said there.
+    pub fn open_session(&self, s: &Session, from: Option<&str>) -> Result<String> {
+        let id = self.create_session(s, from)?;
         self.check_session(&id, s)
             .map_err(|e| match self.delete_session(&id) {
                 Ok(()) => e,
@@ -357,11 +400,13 @@ impl Codex {
         Ok(id)
     }
 
-    fn create_session(&self, s: &Session) -> Result<String> {
+    fn create_session(&self, s: &Session, from: Option<&str>) -> Result<String> {
+        if let Some(from) = from {
+            self.bring_back(from)?;
+        }
         let mut server = Server::start(&self.bin)?;
         let mut start = json!({
             "cwd": s.project.root,
-            "projectId": s.project.id,
             "permissions": s.permissions(),
             "model": s.model,
             "approvalPolicy": APPROVAL,
@@ -371,7 +416,15 @@ impl Codex {
         if let Some(dir) = s.writable {
             start["runtimeWorkspaceRoots"] = json!([dir]);
         }
-        let started = server.call("thread/start", start)?;
+        let method = if let Some(from) = from {
+            start["threadId"] = from.into();
+            start["excludeTurns"] = true.into();
+            "thread/fork"
+        } else {
+            start["projectId"] = s.project.id.as_str().into();
+            "thread/start"
+        };
+        let started = server.call(method, start)?;
         let id = text(&started["thread"]["id"]);
         server.call("thread/name/set", json!({"threadId": id, "name": s.title}))?;
         // The app drops what thread/start was given when it loads the session, and
@@ -423,8 +476,8 @@ impl Codex {
         self.wake(session)
     }
 
-    /// Users archive a session that looks finished; the app then refuses everything
-    /// about its queue.
+    /// Users archive a session that looks finished; the app then refuses to copy it and
+    /// everything about its queue.
     fn bring_back(&self, session: &str) -> Result<()> {
         let archived = self.home.join(ARCHIVED);
         if self
@@ -583,7 +636,7 @@ impl Codex {
     pub fn session_with(&self, reference: &str, since_ms: i64) -> Option<String> {
         let mut found = None;
         walk(&self.home.join("sessions"), &mut |path| {
-            if found.is_none() && modified_ms(path) >= since_ms {
+            if found.is_none() && created_ms(path) >= since_ms {
                 let mentions =
                     std::fs::read(path).is_ok_and(|b| find_bytes(&b, reference.as_bytes()));
                 if mentions {
@@ -711,10 +764,19 @@ fn find_file(dir: &Path, wanted: &dyn Fn(&str) -> bool) -> Option<PathBuf> {
     found
 }
 
+/// A session someone started from a prefilled chat has a new record. Those that merely
+/// went on since can add up to gigabytes.
+pub fn created_ms(path: &Path) -> i64 {
+    ms(path.metadata().and_then(|m| m.created()))
+}
+
 pub fn modified_ms(path: &Path) -> i64 {
-    path.metadata()
-        .and_then(|m| m.modified())
-        .ok()
+    ms(path.metadata().and_then(|m| m.modified()))
+}
+
+/// In milliseconds since 1970; 0 if unknown.
+fn ms(time: std::io::Result<std::time::SystemTime>) -> i64 {
+    time.ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis() as i64)
 }

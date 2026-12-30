@@ -173,7 +173,13 @@ impl Round {
         match record["type"].as_str() {
             Some("user") if text.contains(&self.reference) => self.begin(),
             Some("assistant") if self.turn.is_some() => {
-                self.model = record["message"]["model"].as_str().map(str::to_string);
+                // `<synthetic>` marks what the app wrote itself, such as an error.
+                if let Some(model) = record["message"]["model"]
+                    .as_str()
+                    .filter(|m| !m.starts_with('<'))
+                {
+                    self.model = Some(model.into());
+                }
                 if !text.is_empty() {
                     self.said(&text);
                 }

@@ -1,5 +1,6 @@
 //! The whole life of a ticket against a stand-in for the Codex app.
 
+#[allow(dead_code)]
 mod bench;
 
 use std::io::{BufRead, Write};
@@ -761,6 +762,32 @@ fn a_codex_lead_does_the_whole_ticket_with_tools() {
         assert!(!failed, "{tool}: {said}");
     }
     assert_eq!(b.git(&["show", "main:src/b.txt"]), "x");
+}
+
+#[test]
+fn a_codex_lead_chooses_the_model_with_the_same_tools() {
+    let b = Bench::new();
+    b.codex_ticket("T-1", "src/**");
+    b.worker("true");
+    b.lead("lead");
+    let mut m = Mcp::start(&b);
+    let listed = m.ask("tools/list", json!({}));
+    for name in ["dispatch", "reject", "send"] {
+        let tools = listed["tools"].as_array().unwrap();
+        let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+        for field in ["model", "effort"] {
+            let about = &tool["inputSchema"]["properties"][field];
+            assert!(about["description"].is_string(), "{name}: {tool}");
+        }
+    }
+    let (_, said) = m.call(Some("lead"), "models", json!({"folder": b.repo}));
+    assert!(said.contains("strong"), "{said}");
+    let mut on = json!({"folder": b.repo, "ticket": "T-1", "model": "nope"});
+    let (failed, said) = m.call(Some("lead"), "dispatch", on.clone());
+    assert!(failed && said.contains("it offers m, strong"), "{said}");
+    on["model"] = "strong".into();
+    let (failed, said) = m.call(Some("lead"), "dispatch", on);
+    assert!(!failed && said.contains("(strong low)"), "{said}");
 }
 
 #[test]

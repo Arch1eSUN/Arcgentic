@@ -13,6 +13,7 @@ mod lesson;
 mod lock;
 mod mcp;
 mod migrate;
+mod names;
 mod order;
 mod refs;
 mod round;
@@ -29,7 +30,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::flow::{Caller, Flow};
 use crate::store::Store;
-use crate::ticket::Client;
+use crate::ticket::{Choice, Client};
 
 #[derive(Parser)]
 #[command(name = "arcgentic", version, about)]
@@ -46,6 +47,8 @@ enum Cmd {
     /// Send a ticket to a visible session in its own worktree
     Dispatch {
         id: String,
+        #[command(flatten)]
+        choice: Choice,
         /// Fill in a new chat for the user to send, when the automatic route is broken
         #[arg(long)]
         by_hand: bool,
@@ -73,6 +76,8 @@ enum Cmd {
         id: String,
         #[command(flatten)]
         text: Text,
+        #[command(flatten)]
+        choice: Choice,
         /// The user agreed to more than two rejections
         #[arg(long)]
         force: bool,
@@ -82,6 +87,8 @@ enum Cmd {
         id: String,
         #[command(flatten)]
         text: Text,
+        #[command(flatten)]
+        choice: Choice,
     },
     /// The ticket file changed: send the new version to its session
     Revise { id: String },
@@ -98,6 +105,8 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
+    /// The models a ticket to either app can name
+    Models,
     /// List configured gates, baselines, active Git hooks and CI files
     Surface,
     /// Run one configured gate here, taking its lock
@@ -130,6 +139,8 @@ enum Cmd {
         #[arg(long)]
         ticket: Option<String>,
     },
+    /// In the Claude session that got a ticket: which name and model it should have
+    Begin { id: String },
     /// Check that the routes into both apps still work
     Doctor {
         /// Send one tiny Codex turn through the whole route
@@ -246,6 +257,7 @@ fn open_flow(dir: &Path, caller: Caller) -> Result<Flow> {
     let bundled = PathBuf::from(codex::APP).join("Contents/Resources/codex-cli/bin/codex");
     let top = git::toplevel(dir).context("run this inside a git repository")?;
     Ok(Flow {
+        names: names::Names::load(&data)?,
         worktrees: match env_path("ARCGENTIC_HOME") {
             Some(h) => h.join("worktrees"),
             None => home.join(".arcgentic/worktrees"),
@@ -261,6 +273,9 @@ fn open_flow(dir: &Path, caller: Caller) -> Result<Flow> {
         },
         claude: claude::Claude {
             home: env_path("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")),
+            app: env_path("ARCGENTIC_CLAUDE_APP").unwrap_or_else(|| {
+                home.join("Library/Application Support/Claude/claude-code-sessions")
+            }),
             opener,
         },
         caller,
@@ -330,7 +345,11 @@ fn run(command: Cmd) -> Result<ExitCode> {
             };
             mcp::install(&folder.join("config.toml"))?
         }
-        Cmd::Dispatch { id, by_hand } => flow.dispatch(&id, by_hand)?,
+        Cmd::Dispatch {
+            id,
+            choice,
+            by_hand,
+        } => flow.dispatch(&id, &choice, by_hand)?,
         Cmd::Wait { ids, timeout } => {
             let Some(live) = flow.wait(&ids, timeout.map(Duration::from_secs))? else {
                 println!("Still working: {}", ids.join(", "));
@@ -347,8 +366,13 @@ fn run(command: Cmd) -> Result<ExitCode> {
         Cmd::Status { id: Some(id) } => flow.details(&id)?,
         Cmd::Collect { id } => flow.collect(&id)?,
         Cmd::Accept { id, allow_baseline } => flow.accept(&id, allow_baseline)?,
-        Cmd::Reject { id, text, force } => flow.reject(&id, &text.read()?, force)?,
-        Cmd::Send { id, text } => flow.send(&id, &text.read()?)?,
+        Cmd::Reject {
+            id,
+            text,
+            choice,
+            force,
+        } => flow.reject(&id, &text.read()?, &choice, force)?,
+        Cmd::Send { id, text, choice } => flow.send(&id, &text.read()?, &choice)?,
         Cmd::Revise { id } => flow.revise(&id)?,
         Cmd::Cancel { id } => flow.cancel(&id)?,
         Cmd::MergePlan => flow.merge_plan()?,
@@ -376,9 +400,11 @@ fn run(command: Cmd) -> Result<ExitCode> {
                 p.root.display()
             )
         }
+        Cmd::Models => flow.models(),
         Cmd::Lesson => flow.lesson()?,
         Cmd::Migrate { to } => migrate::run(&flow, to)?,
         Cmd::Next { ticket } => flow.next(ticket.as_deref())?,
+        Cmd::Begin { id } => flow.begin(&id)?,
         Cmd::Notify { id, reference } => {
             flow.notify(&id, &reference)?;
             return Ok(ExitCode::SUCCESS);

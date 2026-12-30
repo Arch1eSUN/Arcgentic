@@ -3,13 +3,16 @@
 
 `app-server` answers like the real one, including its traps: settings given to
 thread/start are lost unless they are written again, and a message queued by the
-process that created the session never runs. Any other call is a link that the
-app opens; waking a session runs `worker.sh` as the model would work. Once the
+process that created the session never runs. Settings can only be written by a
+process that created or resumed the session, and once the app has run a session
+nobody else can resume it. Any other call is a link that the app opens; waking a session runs `worker.sh` as the model would work. Once the
 user has stopped a session, its queue waits for `resume <session>`, the app's button.
-An archived session, one whose record is in archived_sessions, takes no messages.
+An archived session, one whose record is in archived_sessions, takes no messages
+and cannot be copied.
+Threads in fake.json may carry createdAt, projectId and archived, as thread/list reports them.
 Called as `osascript -e ...`, it writes the notification to notes.log instead of showing it.
 """
-import json, os, pathlib, subprocess, sys, uuid
+import json, os, pathlib, subprocess, sys, time, uuid
 
 HOME = pathlib.Path(os.environ["CODEX_HOME"])
 STATE = HOME / "fake.json"
@@ -45,7 +48,7 @@ def sandbox(t):
 
 
 def serve():
-    created = set()
+    created, loaded = set(), set()
 
     def handle(method, p):
         state = load()
@@ -58,15 +61,39 @@ def serve():
             return {"project": made}
         if method == "model/list":
             efforts = [{"reasoningEffort": e} for e in ("low", "medium")]
-            return {"data": [{"id": "m", "model": "m", "supportedReasoningEfforts": efforts}]}
-        if method == "thread/start":
+            return {"data": [{"id": m, "model": m, "isDefault": m == "m", "defaultReasoningEffort": "low",
+                              "supportedReasoningEfforts": efforts} for m in ("m", "strong")]}
+        if method == "thread/list":
+            if (HOME / "no-list").exists():
+                raise ValueError("thread/list is gone")
+            # Newest first and one per page, to prove that every page is read.
+            rows = sorted(((t.get("createdAt", 0), i, t) for i, t in state["threads"].items()
+                           if t.get("projectId") == p["projectId"]
+                           and t.get("archived", False) == bool(p.get("archived"))), reverse=True)
+            at = int(p.get("cursor") or 0)
+            page = [{"id": i, "name": t.get("name"), "createdAt": made} for made, i, t in rows[at:at + 1]]
+            return {"data": page, "nextCursor": str(at + 1) if at + 1 < len(rows) else None}
+        if method in ("thread/start", "thread/fork"):
+            if (HOME / "no-fork").exists() and method == "thread/fork":
+                raise ValueError("cannot fork")
+            if method == "thread/fork" and archived(p["threadId"]).exists():
+                raise ValueError(f"session {p['threadId']} is archived")
             thread = str(uuid.uuid4())
             created.add(thread)
+            loaded.add(thread)
             state["threads"][thread] = {
                 "cwd": p["cwd"], "roots": p.get("runtimeWorkspaceRoots", []), "queue": [],
                 "model": "default", "effort": "ultra", "permissions": ":danger-full-access",
-                "approvalPolicy": "never", "approvalsReviewer": "user",
+                "approvalPolicy": "never", "approvalsReviewer": "user", "createdAt": int(time.time()),
             }
+            if method == "thread/start":
+                state["threads"][thread]["projectId"] = p["projectId"]
+            else:
+                source = state["threads"][p["threadId"]]
+                state["threads"][thread].update(projectId=source.get("projectId"), copyOf=p["threadId"])
+                folder = HOME / "sessions/2026/12/24"
+                for line in open(folder / f"rollout-2026-12-24T00-00-00-{p['threadId']}.jsonl"):
+                    record(thread, **{"kind": (r := json.loads(line))["type"], "payload": r["payload"]})
             save(state)
             return {"thread": {"id": thread}}
         if method == "thread/delete":
@@ -79,9 +106,14 @@ def serve():
         if method == "thread/name/set":
             t["name"] = p["name"]
         elif method == "thread/settings/update":
+            if p["threadId"] not in loaded:
+                raise ValueError(f"thread not found: {p['threadId']}")
             if not (HOME / "loses-settings").exists():
                 t.update({k: v for k, v in p.items() if k != "threadId"})
         elif method == "thread/resume":
+            if t.get("open"):
+                raise ValueError(f"thread {p['threadId']} already has an active writer")
+            loaded.add(p["threadId"])
             kind, roots = sandbox(t)
             names = {"workspace": "workspaceWrite", "read": "readOnly", "danger": "dangerFullAccess"}
             return {"model": t["model"], "reasoningEffort": t["effort"], "cwd": t["cwd"],
@@ -120,7 +152,7 @@ def wake(thread):
     t = state["threads"][thread]
     if t.get("paused"):
         return
-    queue, t["queue"] = t["queue"], []
+    queue, t["queue"], t["open"] = t["queue"], [], True
     save(state)
     kind, roots = sandbox(t)
     names = {"workspace": "workspace-write", "read": "read-only", "danger": "danger-full-access"}

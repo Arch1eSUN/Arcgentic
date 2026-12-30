@@ -34,10 +34,12 @@ and what to do when something goes wrong. Read the part you need when you need i
 - Reserve numbers that must not collide, such as migrations, with `reserves`.
 - `[[owners]]` in `arcgentic.toml` decides who gets which files. Where it is silent, the
   user's wish decides, then your judgment.
-- Name the model and effort of every Codex ticket. Clear, well specified work needs less.
+- Choose a model and effort for every ticket, to either app; `arcgentic models` lists them.
+  What the user said about models decides. Otherwise clear, well specified work needs less.
 
-Show the user the split as a short table and go on. Stop for an answer only when a
-decision is theirs: scope, a trade-off they will live with, something hard to undo.
+Show the user the split as a short table, with the app, model and effort of each ticket, and
+go on. They change any of it with one sentence. Stop for an answer only when a decision is
+theirs: scope, a trade-off they will live with, something hard to undo.
 
 ## Write the ticket
 
@@ -50,14 +52,16 @@ file the ticket names. [references/tickets.md](references/tickets.md) has the fo
 
 ## Run
 
-1. `ticket new`, fill it in, `ticket check`, `dispatch`.
+1. `ticket new`, fill it in, `ticket check`, `dispatch`. For a new Claude session, tell the
+   user which model to choose there before they press send.
 2. Claude: start `arcgentic wait T-001 T-002` as a background command and end your turn;
    its end wakes you up. Codex: end your turn; the result arrives as a message. Never poll.
 3. `collect` commits the work and runs the gates on that commit.
 4. Read the whole diff against the ticket. Passing gates are not acceptance: check that it
    does what was asked, does nothing else, and that its tests would fail without the change.
-5. `accept`, or `reject` with every point that has to change. After two rejections stop
-   and tell the user what the ticket is stuck on.
+5. `accept`, or `reject` with every point that has to change. `--model` and `--effort` send
+   it on to a stronger model. After two rejections stop and tell the user what the ticket is
+   stuck on.
 6. `merge-plan` gives the order. Merge one at a time; a moved base runs the gates again.
 7. When every ticket is merged, cancelled or a closed review, use the `wrap-up` skill.
 

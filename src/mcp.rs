@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::flow::{Caller, Flow};
-use crate::ticket::Client;
+use crate::ticket::{Choice, Client};
 
 struct Tools;
 
@@ -53,6 +53,8 @@ struct Dispatch {
     folder: PathBuf,
     /// Ticket id, such as T-012
     ticket: String,
+    #[serde(flatten)]
+    choice: Choice,
     /// Fill in a new chat for the user to send; only when the automatic route is broken
     #[serde(default)]
     by_hand: bool,
@@ -77,6 +79,8 @@ struct Reject {
     ticket: String,
     /// What is wrong and what has to change
     text: String,
+    #[serde(flatten)]
+    choice: Choice,
     /// The user agreed to more than two rejections
     #[serde(default)]
     force: bool,
@@ -90,6 +94,8 @@ struct Answer {
     ticket: String,
     /// The answer for the session
     text: String,
+    #[serde(flatten)]
+    choice: Choice,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -182,6 +188,18 @@ impl Tools {
         run(meta, p.folder, Flow::lesson).await
     }
 
+    #[tool(
+        description = "The models a ticket to either app can name",
+        annotations(read_only_hint = true)
+    )]
+    async fn models(
+        &self,
+        meta: RequestMetaObject,
+        Parameters(p): Parameters<Repo>,
+    ) -> CallToolResult {
+        run(meta, p.folder, |f| Ok(f.models())).await
+    }
+
     #[tool(description = "Create a ticket file to fill in; returns its path")]
     async fn new_ticket(
         &self,
@@ -215,7 +233,10 @@ impl Tools {
         meta: RequestMetaObject,
         Parameters(p): Parameters<Dispatch>,
     ) -> CallToolResult {
-        run(meta, p.folder, move |f| f.dispatch(&p.ticket, p.by_hand)).await
+        run(meta, p.folder, move |f| {
+            f.dispatch(&p.ticket, &p.choice, p.by_hand)
+        })
+        .await
     }
 
     #[tool(description = "Commit a finished ticket's work and run its gates on that commit")]
@@ -246,7 +267,7 @@ impl Tools {
         Parameters(p): Parameters<Reject>,
     ) -> CallToolResult {
         run(meta, p.folder, move |f| {
-            f.reject(&p.ticket, &p.text, p.force)
+            f.reject(&p.ticket, &p.text, &p.choice, p.force)
         })
         .await
     }
@@ -257,7 +278,10 @@ impl Tools {
         meta: RequestMetaObject,
         Parameters(p): Parameters<Answer>,
     ) -> CallToolResult {
-        run(meta, p.folder, move |f| f.send(&p.ticket, &p.text)).await
+        run(meta, p.folder, move |f| {
+            f.send(&p.ticket, &p.text, &p.choice)
+        })
+        .await
     }
 
     #[tool(description = "The ticket file changed: send the new version to its session")]

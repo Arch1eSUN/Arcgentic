@@ -17,7 +17,7 @@ pub fn now_ms() -> i64 {
 }
 
 /// Ordered schema steps; `PRAGMA user_version` is the number applied so far.
-const MIGRATIONS: [&str; 2] = [V1, V2];
+const MIGRATIONS: [&str; 3] = [V1, V2, V3];
 
 const V1: &str = "
 CREATE TABLE tickets (
@@ -82,6 +82,9 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 const V2: &str = "ALTER TABLE gate_runs ADD COLUMN waited_ms INTEGER NOT NULL DEFAULT 0;";
 
+/// What the session is called in its app.
+const V3: &str = "ALTER TABLE tickets ADD COLUMN session_name TEXT;";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     /// A round is out with a session. Read the session record for how it is going.
@@ -133,6 +136,7 @@ pub struct Row {
     pub reference: String,
     pub round_at: i64,
     pub session: Option<String>,
+    pub session_name: Option<String>,
     pub lead_client: Option<Client>,
     pub lead_session: Option<String>,
     pub rejects: i64,
@@ -158,6 +162,7 @@ impl Row {
             reference: String::new(),
             round_at: now_ms(),
             session: None,
+            session_name: None,
             lead_client: None,
             lead_session: None,
             rejects: 0,
@@ -203,7 +208,7 @@ pub struct Store {
 
 const COLUMNS: &str = "project, spec, write_seq, state, reason, spec_hash, revision, snapshot, \
     base_sha, branch, worktree, commit_sha, round, reference, round_at, session, lead_client, \
-    lead_session, rejects, findings";
+    lead_session, rejects, findings, session_name";
 
 fn read_row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     let bad = |e: String| {
@@ -239,6 +244,7 @@ fn read_row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         lead_session: r.get(17)?,
         rejects: r.get(18)?,
         findings: path(19)?,
+        session_name: r.get(20)?,
     })
 }
 
@@ -302,9 +308,10 @@ impl Store {
         let n = self.conn.execute(
             "INSERT INTO tickets (project, id, spec, write_seq, state, reason, spec_hash, revision,
                 snapshot, base_sha, branch, worktree, commit_sha, round, reference, round_at,
-                session, lead_client, lead_session, rejects, findings, created_at, updated_at)
+                session, lead_client, lead_session, rejects, findings, session_name, created_at,
+                updated_at)
              VALUES (?1,?2,?3,?4 + 1,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,
-                ?22,?22)
+                ?22,?23,?23)
              ON CONFLICT (project, id) DO UPDATE SET
                 spec=excluded.spec, write_seq=excluded.write_seq, state=excluded.state,
                 reason=excluded.reason, spec_hash=excluded.spec_hash, revision=excluded.revision,
@@ -313,6 +320,7 @@ impl Store {
                 reference=excluded.reference, round_at=excluded.round_at, session=excluded.session,
                 lead_client=excluded.lead_client, lead_session=excluded.lead_session,
                 rejects=excluded.rejects, findings=excluded.findings,
+                session_name=excluded.session_name,
                 updated_at=excluded.updated_at
              WHERE write_seq = ?4",
             params![
@@ -337,6 +345,7 @@ impl Store {
                 row.lead_session,
                 row.rejects,
                 row.findings.as_ref().map(|p| p.to_string_lossy()),
+                row.session_name,
                 now_ms(),
             ],
         )?;
@@ -550,6 +559,7 @@ mod tests {
             id: id.into(),
             title: "t".into(),
             kind: Kind::Build,
+            r#type: None,
             to: Client::Codex,
             model: None,
             effort: None,
@@ -569,6 +579,7 @@ mod tests {
         let mut r = row("T-1");
         r.worktree = Some("/w".into());
         r.lead_client = Some(Client::Claude);
+        r.session_name = Some("n".into());
         s.save(&mut r).unwrap();
         r.state = State::Delivered;
         r.commit_sha = Some("c".into());

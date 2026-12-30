@@ -9,12 +9,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
-use crate::claude::Claude;
+use crate::claude::{self, Claude};
 use crate::codex::{self, Codex, Session};
 use crate::config::Config;
+use crate::names::{Listed, Names};
 use crate::round::{Phase, Round};
 use crate::store::{Row, State, Store, now_ms};
-use crate::ticket::{self, Client, Kind, Ticket};
+use crate::ticket::{self, Choice, Client, Kind, Spec, Ticket};
 use crate::{gate, git, globs, lock};
 
 const START_LIMIT: Duration = Duration::from_secs(30);
@@ -48,6 +49,7 @@ pub struct Flow {
     pub codex: Codex,
     pub claude: Claude,
     pub caller: Caller,
+    pub names: Names,
     /// The folder the command runs in; tickets are read from here.
     pub top: PathBuf,
     /// The repository's main folder; it identifies the project.
@@ -117,6 +119,18 @@ fn slug(title: &str) -> String {
     let mut out = words.join("-");
     out.truncate(40);
     out.trim_end_matches('-').to_string()
+}
+
+/// The app's `claude-opus-5-5[1m]` answers as `claude-opus-5-5`, maybe with a date
+/// at the end.
+fn is_model(asked: &str, answered: &str) -> bool {
+    let asked = asked.split('[').next().unwrap_or(asked);
+    answered.strip_prefix(asked).is_some_and(|rest| {
+        rest.is_empty()
+            || rest
+                .strip_prefix('-')
+                .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
 fn first_line(text: &str) -> &str {
@@ -190,15 +204,14 @@ impl Flow {
     }
 
     /// The config that counts for this ticket: the one committed on its base.
-    fn config_for(&self, t: &ticket::Spec) -> Result<Config> {
+    fn config_for(&self, t: &Spec) -> Result<Config> {
         match &t.base {
             Some(base) if t.kind == Kind::Build => Config::on_base(&self.root, base),
             _ => Config::in_folder(&self.top),
         }
     }
 
-    pub fn check(&self, id: &str) -> Result<(Ticket, Config, Vec<String>)> {
-        let (_, t) = Ticket::find(&self.tickets_dir()?, id)?;
+    fn problems(&self, t: &Ticket) -> Result<(Config, Vec<String>)> {
         let config = self.config_for(&t.spec)?;
         let others: Vec<_> = self
             .store
@@ -206,19 +219,42 @@ impl Flow {
             .iter()
             .map(Row::as_other)
             .collect();
-        let problems = ticket::problems(&t, &config, &others);
-        Ok((t, config, problems))
+        let mut problems = ticket::problems(t, &config, &others);
+        if self.names.need_type() && self.type_of(&t.spec)?.is_none() {
+            problems.push(format!(
+                "`type` is required, because the names of your sessions have it: one of {}",
+                ticket::TYPES.join(", ")
+            ));
+        }
+        Ok((config, problems))
     }
 
-    /// Write a ticket for the lead to fill in, and return where it is.
-    pub fn check_report(&self, id: &str) -> Result<String> {
-        let (_, _, problems) = self.check(id)?;
+    /// Fails with everything that is missing.
+    fn must_be_ready(&self, t: &Ticket) -> Result<Config> {
+        let (config, problems) = self.problems(t)?;
         if !problems.is_empty() {
-            bail!("{id} is not ready:\n- {}", problems.join("\n- "));
+            bail!("{} is not ready:\n- {}", t.spec.id, problems.join("\n- "));
         }
+        Ok(config)
+    }
+
+    /// A review has the type of the ticket it looks at.
+    fn type_of(&self, spec: &Spec) -> Result<Option<String>> {
+        match (&spec.r#type, &spec.review_of) {
+            (None, Some(of)) => {
+                let built = self.store.find(&self.project(), of)?;
+                Ok(built.and_then(|row| row.spec.r#type))
+            }
+            (own, _) => Ok(own.clone()),
+        }
+    }
+
+    pub fn check_report(&self, id: &str) -> Result<String> {
+        self.must_be_ready(&Ticket::find(&self.tickets_dir()?, id)?.1)?;
         Ok(format!("{id} is ready to dispatch."))
     }
 
+    /// Write a ticket for the lead to fill in, and return where it is.
     pub fn new_ticket(&self, title: &str, to: Client) -> Result<PathBuf> {
         Ok(self.write_ticket(title, to, &ticket::Body::default())?.1)
     }
@@ -245,20 +281,21 @@ impl Flow {
         let dash = if words.is_empty() { "" } else { "-" };
         let file = dir.join(format!("{id}{dash}{words}.md"));
         std::fs::create_dir_all(&dir)?;
-        std::fs::write(&file, ticket::draft(&id, title, to, &base, &config, body))?;
+        let typed = self.names.need_type();
+        let draft = ticket::draft(&id, title, to, &base, &config, body, typed);
+        std::fs::write(&file, draft)?;
         Ok((id, file))
     }
 
     // ---------------------------------------------------------------- dispatch
 
-    pub fn dispatch(&self, id: &str, by_hand: bool) -> Result<String> {
+    pub fn dispatch(&self, id: &str, choice: &Choice, by_hand: bool) -> Result<String> {
         self.lead_only()?;
         let _project = self.project_lock()?;
         let _ticket = self.ticket_lock(id)?;
-        let (t, config, problems) = self.check(id)?;
-        if !problems.is_empty() {
-            bail!("{id} is not ready:\n- {}", problems.join("\n- "));
-        }
+        let (file, written) = Ticket::find(&self.tickets_dir()?, id)?;
+        let t = written.with(choice)?;
+        let config = self.must_be_ready(&t)?;
         if let Some(old) = self.store.find(&self.project(), id)? {
             if old.state != State::Cancelled {
                 bail!("{id} was already dispatched and is {}", old.state.as_str());
@@ -294,7 +331,8 @@ impl Flow {
         row.lead_client = self.caller.client;
         row.lead_session = self.caller.session.clone();
 
-        let sent = self.first_round(&mut row, &t, &config, by_hand);
+        let changed = (t.text != written.text).then_some(file.as_path());
+        let sent = self.first_round(&mut row, &t, changed, &config, by_hand);
         if sent.is_err() && row.session.is_none() {
             // Nothing is running, so nothing may stay behind either.
             self.discard_worktree(&row, true)
@@ -304,42 +342,76 @@ impl Flow {
         sent
     }
 
+    /// `changed`: the ticket's file, when it does not have the chosen model yet.
     fn first_round(
         &self,
         row: &mut Row,
         t: &Ticket,
+        changed: Option<&Path>,
         config: &Config,
         by_hand: bool,
     ) -> Result<String> {
         // Everything that can refuse comes before anything that is created.
         let project = match (row.spec.to, by_hand) {
             (Client::Codex, false) => {
-                let (model, effort) = self.model_of(row);
+                let (model, effort) = self.model_of(&row.spec);
                 self.codex.check_model(model, effort)?;
                 Some(self.codex.project_for(&self.root)?)
             }
             _ => None,
         };
+        if let Some(file) = changed {
+            std::fs::write(file, &t.text)?;
+        }
         if row.spec.kind == Kind::Build {
             self.make_worktree(row, config)?;
         }
         row.snapshot = self.snapshot(row, t)?;
-        let mut session = None;
-        if let Some(project) = &project {
-            let title = format!("{} {}", row.id(), row.spec.title);
-            session = Some(
-                self.codex
-                    .open_session(&self.settings(row, project, &title))?,
-            );
-        }
-        row.session = session;
-        self.send_round(row, &Note::First, by_hand)
+        let unnamed = match &project {
+            Some(project) => self.open_codex(row, project, None)?,
+            None => String::new(),
+        };
+        Ok(self.send_round(row, &Note::First, by_hand)? + &unnamed)
     }
 
-    fn model_of<'a>(&self, row: &'a Row) -> (&'a str, &'a str) {
+    /// Give the ticket a new Codex session, or a copy of the session `from`. Returns
+    /// what went wrong with its name, which is no reason to hold the work back.
+    fn open_codex(
+        &self,
+        row: &mut Row,
+        project: &codex::Project,
+        from: Option<&str>,
+    ) -> Result<String> {
+        let mut unnamed = String::new();
+        let name = self.codex_name(row, project).unwrap_or_else(|e| {
+            unnamed = format!("\nIts name does not follow your template: {e:#}");
+            None
+        });
+        let name = name.unwrap_or_else(|| format!("{} {}", row.id(), row.spec.title));
+        let settings = self.settings(row, project, &name);
+        row.session = Some(self.codex.open_session(&settings, from)?);
+        row.session_name = Some(name);
+        Ok(unnamed)
+    }
+
+    fn codex_name(&self, row: &Row, project: &codex::Project) -> Result<Option<String>> {
+        if !self.names.configured() {
+            return Ok(None);
+        }
+        self.name_of(row, now_ms(), &self.codex.sessions_in(project)?)
+    }
+
+    /// The name of the ticket's session by the user's template, if they have one.
+    fn name_of(&self, row: &Row, created_ms: i64, others: &[Listed]) -> Result<Option<String>> {
+        let kind = self.type_of(&row.spec)?.unwrap_or_default();
+        let (id, title) = (row.id(), &row.spec.title);
+        self.names.name(id, title, &kind, created_ms, others)
+    }
+
+    fn model_of<'a>(&self, spec: &'a Spec) -> (&'a str, &'a str) {
         (
-            row.spec.model.as_deref().unwrap_or_default(),
-            row.spec.effort.as_deref().unwrap_or_default(),
+            spec.model.as_deref().unwrap_or_default(),
+            spec.effort.as_deref().unwrap_or_default(),
         )
     }
 
@@ -349,7 +421,7 @@ impl Flow {
         project: &'a codex::Project,
         title: &'a str,
     ) -> Session<'a> {
-        let (model, effort) = self.model_of(row);
+        let (model, effort) = self.model_of(&row.spec);
         Session {
             project,
             title,
@@ -443,8 +515,9 @@ impl Flow {
         Ok(file)
     }
 
-    fn instruction(&self, row: &Row, note: &Note) -> String {
+    fn instruction(&self, row: &Row, note: &Note, by_hand: bool) -> String {
         let id = row.id();
+        let to_claude = row.spec.to == Client::Claude;
         let mut s = format!(
             "Ticket {id}, round {}, from arcgentic (ref {}).\n",
             row.round, row.reference
@@ -463,6 +536,14 @@ impl Flow {
             Note::Reply(text) => {
                 let _ = writeln!(s, "The lead answers:\n\n{text}\n");
             }
+        }
+        if to_claude && (self.names.configured() || !row.spec.runs_with().is_empty()) {
+            let _ = writeln!(
+                s,
+                "First run `{} begin {id}`. It says which name and model this session should \
+                 have and how to set them.",
+                exe()
+            );
         }
         let _ = writeln!(
             s,
@@ -485,7 +566,7 @@ impl Flow {
                  what goes wrong and how you know; say so plainly if there is none.\n",
             ),
         }
-        if row.spec.to == Client::Claude {
+        if to_claude {
             let _ = writeln!(
                 s,
                 "Just before your last message, start `{} next --ticket {id}` as a background \
@@ -493,10 +574,14 @@ impl Flow {
                 exe()
             );
         }
+        // Otherwise `begin` names it, or the user's own rule for chats they send.
+        if !self.names.configured() || !(to_claude || by_hand) {
+            s.push_str("Do not rename this session. ");
+        }
         let _ = write!(
             s,
-            "Do not rename this session. If something is unclear or you cannot go on, stop and \
-             say why instead of guessing. Answer in the ticket's language, and end with exactly \
+            "If something is unclear or you cannot go on, stop and say why instead of guessing. \
+             Answer in the ticket's language, and end with exactly \
              one line:\nRESULT ticket={id} status=done\nor\n\
              RESULT ticket={id} status=blocked reason=<one sentence>"
         );
@@ -509,7 +594,7 @@ impl Flow {
         row.round_at = now_ms();
         row.state = State::Running;
         row.reason = None;
-        let text = self.instruction(row, note);
+        let text = self.instruction(row, note, by_hand);
         // Saved first: if this process dies now, `status` still finds the round.
         self.store.save(row)?;
         self.store.event(row, "sent", &text)?;
@@ -518,9 +603,11 @@ impl Flow {
                 let project = self.codex.project_for(&self.root)?;
                 self.codex.prefill(&project.root, &text)?;
                 format!(
-                    "{}: a new Codex chat is filled in; press send once. It uses the model and \
-                     permissions selected in the app, which arcgentic cannot limit this way.",
-                    row.id()
+                    "{}: a new Codex chat is filled in; choose {} there and press send once. It \
+                     uses the model and permissions selected in the app, which arcgentic cannot \
+                     limit this way.",
+                    row.id(),
+                    row.spec.runs_with()
                 )
             }
             Client::Codex => self.start_codex(row, &text)?,
@@ -607,11 +694,10 @@ impl Flow {
             bail!("{}: {why}. Its window is open; press stop there.", row.id());
         }
         Ok(format!(
-            "{} is running in Codex project \"{}\" ({} {}), started after {:.1}s.",
+            "{} is running in Codex project \"{}\" ({}), started after {:.1}s.",
             row.id(),
             project.name,
-            row.spec.model.as_deref().unwrap_or_default(),
-            row.spec.effort.as_deref().unwrap_or_default(),
+            row.spec.runs_with(),
             begun.elapsed().as_secs_f32()
         ))
     }
@@ -641,11 +727,20 @@ impl Flow {
         row.session = None;
         self.store.save(row)?;
         self.claude.prefill(&self.root, text)?;
-        Ok(format!(
-            "{}: a new Claude session is filled in; press send once. It uses the model and \
-             permission mode selected in the app.",
-            row.id()
-        ))
+        let (id, model) = (row.id(), row.spec.runs_with());
+        Ok(if model.is_empty() {
+            format!(
+                "{id}: a new Claude session is filled in; press send once. It uses the model and \
+                 permission mode selected in the app."
+            )
+        } else {
+            format!(
+                "{id}: a new Claude session is filled in; choose {model} there and press send \
+                 once. If another model is selected, the session switches itself during its \
+                 first turn, and the app may ask the user about it. The permission mode is the one \
+                 selected in the app."
+            )
+        })
     }
 
     fn block(&self, row: &mut Row, why: &str) -> Result<()> {
@@ -865,12 +960,19 @@ impl Flow {
             let row = &live.row;
             let _ = write!(
                 s,
-                "{:<8} {:<23} {:<6} {}",
+                "{:<8} {:<23} {:<6} ",
                 row.id(),
                 live.label(),
                 row.spec.to.as_str(),
-                row.spec.title
             );
+            let model = row.spec.runs_with();
+            if !model.is_empty() {
+                let _ = write!(s, "{model}  ");
+            }
+            // The name is what the user looks for in the app; the id is there already.
+            let name = row.session_name.as_deref().unwrap_or(&row.spec.title);
+            let plain = name.strip_prefix(row.id()).map(str::trim_start);
+            s.push_str(plain.unwrap_or(name));
             if let Some(commit) = &row.commit_sha {
                 let _ = write!(
                     s,
@@ -885,6 +987,27 @@ impl Flow {
             s.push('\n');
         }
         Ok(s.trim_end().to_string())
+    }
+
+    /// What `model` and `effort` can be in a ticket.
+    pub fn models(&self) -> String {
+        let mut s = String::from("Codex:\n");
+        match self.codex.models() {
+            Ok(models) => {
+                for (model, efforts) in models {
+                    let _ = writeln!(s, "  {model:<20} {}", efforts.join(", "));
+                }
+            }
+            Err(e) => {
+                let _ = writeln!(s, "  could not ask the app: {e:#}");
+            }
+        }
+        s.push_str("Claude, as far as sessions on this Mac have used them:\n");
+        for model in self.claude.models() {
+            let _ = writeln!(s, "  {model:<20} {}", claude::EFFORTS.join(", "));
+        }
+        s.push_str("The Claude app may offer more models, and not every effort for each.");
+        s
     }
 
     /// Reasons for rejecting that came up in more than one ticket.
@@ -985,6 +1108,16 @@ impl Flow {
                 Client::Claude => format!("Claude {v}"),
             }),
         );
+        // What the Claude app shows counts, not what the session was told to set.
+        let seen = match (row.spec.to, &row.session) {
+            (Client::Claude, Some(session)) => self.claude.app_session(session),
+            _ => None,
+        };
+        let title = seen.as_ref().map(|s| s.title.clone());
+        line("session name", title.or(row.session_name.clone()));
+        let model = row.spec.runs_with();
+        line("model", (!model.is_empty()).then_some(model));
+        line("selected in the app", seen.map(|s| s.runs_with()));
         for words in live.round.iter().flat_map(|r| &r.interjections) {
             line("the user told the session", Some(words.clone()));
         }
@@ -1013,9 +1146,7 @@ impl Flow {
             for words in self.interjections(&row, round)? {
                 let _ = writeln!(said, "The user told the session: {words}");
             }
-            if let Some(model) = &round.model {
-                let _ = writeln!(said, "Answered by {model}.");
-            }
+            said.push_str(&self.answered_by(&row, round));
         }
         if row.spec.kind == Kind::Review {
             if !again {
@@ -1066,6 +1197,45 @@ impl Flow {
         let passed = self.run_gates(&row)?;
         said.push_str(&self.delivery_report(&row, passed)?);
         Ok(said)
+    }
+
+    /// Which model answered, by the app's record, and whether the ticket wanted it.
+    fn answered_by(&self, row: &Row, round: &Round) -> String {
+        let (model, effort) = match (row.spec.to, &round.context) {
+            (Client::Codex, Some(c)) => {
+                let text = |v: &serde_json::Value| v.as_str().map(str::to_string);
+                (text(&c["model"]), text(&c["effort"]))
+            }
+            (Client::Codex, None) => (None, None),
+            (Client::Claude, _) => {
+                let seen = row.session.as_deref();
+                let seen = seen.and_then(|s| self.claude.app_session(s));
+                (round.model.clone(), seen.and_then(|s| s.effort))
+            }
+        };
+        let Some(model) = model else {
+            return String::new();
+        };
+        let mut said = format!("Answered by {model}");
+        if let Some(effort) = &effort {
+            let _ = write!(said, " {effort}");
+        }
+        said.push_str(".\n");
+        let other_model = row
+            .spec
+            .model
+            .as_ref()
+            .is_some_and(|m| !is_model(m, &model));
+        let other_effort =
+            effort.is_some() && row.spec.effort.is_some() && effort != row.spec.effort;
+        if other_model || other_effort {
+            let _ = writeln!(
+                said,
+                "WARNING: the ticket asks for {}.",
+                row.spec.runs_with()
+            );
+        }
+        said
     }
 
     /// What the user typed into the session since the last delivery.
@@ -1303,11 +1473,11 @@ impl Flow {
     }
 
     /// Turn a delivery down; the same session gets the reason and goes on.
-    pub fn reject(&self, id: &str, why: &str, force: bool) -> Result<String> {
+    pub fn reject(&self, id: &str, why: &str, choice: &Choice, force: bool) -> Result<String> {
         self.lead_only()?;
         must_say_something(why)?;
         let _ticket = self.ticket_lock(id)?;
-        let mut row = self.store.get(&self.project(), id)?;
+        let row = self.store.get(&self.project(), id)?;
         if !matches!(row.state, State::Delivered | State::Accepted) {
             bail!(
                 "{id} is {}, so there is no delivery to reject",
@@ -1321,13 +1491,14 @@ impl Flow {
                 row.rejects
             );
         }
-        row.rejects += 1;
-        self.store.event(&row, "rejected", why)?;
-        self.another_round(row, &Note::Rejected(why))
+        let (mut next, moved) = self.choose(&row, choice)?;
+        next.rejects += 1;
+        self.store.event(&next, "rejected", why)?;
+        Ok(moved + &self.another_round(&row, next, &Note::Rejected(why))?)
     }
 
     /// Answer a blocked worker.
-    pub fn send(&self, id: &str, text: &str) -> Result<String> {
+    pub fn send(&self, id: &str, text: &str, choice: &Choice) -> Result<String> {
         self.lead_only()?;
         must_say_something(text)?;
         let _ticket = self.ticket_lock(id)?;
@@ -1339,7 +1510,65 @@ impl Flow {
                 live.label()
             );
         }
-        self.another_round(live.row, &Note::Reply(text))
+        let (next, moved) = self.choose(&live.row, choice)?;
+        Ok(moved + &self.another_round(&live.row, next, &Note::Reply(text))?)
+    }
+
+    /// Put the lead's choice into the ticket's file and the copy the worker reads. Returns
+    /// the ticket as it goes on, and what the lead has to know about that.
+    fn choose(&self, row: &Row, choice: &Choice) -> Result<(Row, String)> {
+        if choice.model.is_none() && choice.effort.is_none() {
+            return Ok((row.clone(), String::new()));
+        }
+        let (file, old) = Ticket::find(&self.tickets_dir()?, row.id())?;
+        let new = old.with(choice)?;
+        let sent = Ticket::parse(&std::fs::read_to_string(&row.snapshot)?)?.with(choice)?;
+        let (mut next, moved) = self.with_spec(row, sent.spec)?;
+        std::fs::write(&file, &new.text)?;
+        std::fs::write(&row.snapshot, &sent.text)?;
+        // Any other change to the file still waits for `revise`.
+        if row.spec_hash == hash(&old.text) {
+            next.spec_hash = hash(&new.text);
+        }
+        Ok((next, moved))
+    }
+
+    /// The ticket with this spec. When that has another model, the work goes on in a copy
+    /// of the Codex session: while the app has a session open, nobody else can change its
+    /// settings. A Claude session is told by its next message. This can refuse, so it comes
+    /// before anything is written.
+    fn with_spec(&self, row: &Row, spec: Spec) -> Result<(Row, String)> {
+        let same = spec.runs_with() == row.spec.runs_with();
+        let mut next = row.clone();
+        next.spec = spec;
+        if same {
+            return Ok((next, String::new()));
+        }
+        if next.spec.to == Client::Claude {
+            let effort = next.spec.effort.as_deref();
+            effort.map_or(Ok(()), claude::check_effort)?;
+            return Ok((next, String::new()));
+        }
+        let (model, effort) = self.model_of(&next.spec);
+        self.codex.check_model(model, effort)?;
+        let Some(session) = &row.session else {
+            return Ok((next, String::new()));
+        };
+        // Two sessions would work in the same worktree.
+        if self.codex.is_busy(session)? {
+            bail!(
+                "{}'s session is still working; change its model when it is done or stopped",
+                row.id()
+            );
+        }
+        let project = self.codex.project_for(&self.root)?;
+        let unnamed = self.open_codex(&mut next, &project, Some(session))?;
+        let moved = format!(
+            "{} goes on in a copy of its session, because the app does not let anyone change the \
+             model of an open one. The old session is not used any more.{unnamed}\n",
+            row.id()
+        );
+        Ok((next, moved))
     }
 
     /// The ticket file changed: freeze the new version and tell the same session.
@@ -1347,12 +1576,10 @@ impl Flow {
         self.lead_only()?;
         let _project = self.project_lock()?;
         let _ticket = self.ticket_lock(id)?;
-        let (t, _, problems) = self.check(id)?;
-        if !problems.is_empty() {
-            bail!("{id} is not ready:\n- {}", problems.join("\n- "));
-        }
+        let (_, t) = Ticket::find(&self.tickets_dir()?, id)?;
+        self.must_be_ready(&t)?;
         let live = self.live(id)?;
-        let mut row = live.row;
+        let row = live.row;
         if row.is_over() {
             bail!("{id} is {}", row.state.as_str());
         }
@@ -1364,30 +1591,21 @@ impl Flow {
         if row.spec_hash == hash(&t.text) {
             bail!("{id} has not changed since revision {}", row.revision);
         }
-        let fixed = |s: &ticket::Spec| {
-            (
-                s.to,
-                s.kind,
-                s.base.clone(),
-                s.model.clone(),
-                s.effort.clone(),
-            )
-        };
+        let fixed = |s: &Spec| (s.to, s.kind, s.base.clone());
         if fixed(&row.spec) != fixed(&t.spec) {
-            bail!(
-                "to, kind, base, model and effort are fixed once a ticket is out; cancel it instead"
-            );
+            bail!("to, kind and base are fixed once a ticket is out; cancel it instead");
         }
-        row.revision += 1;
-        row.spec = t.spec.clone();
-        row.spec_hash = hash(&t.text);
-        row.snapshot = self.snapshot(&row, &t)?;
-        self.another_round(row, &Note::Revised)
+        let (mut next, moved) = self.with_spec(&row, t.spec.clone())?;
+        next.revision += 1;
+        next.spec_hash = hash(&t.text);
+        next.snapshot = self.snapshot(&next, &t)?;
+        Ok(moved + &self.another_round(&row, next, &Note::Revised)?)
     }
 
-    fn another_round(&self, mut row: Row, note: &Note) -> Result<String> {
-        let last = self.read_round(&row)?;
-        self.take_back(&row, &last)?;
+    /// `old`: the ticket as its last round left it, maybe in another session.
+    fn another_round(&self, old: &Row, mut row: Row, note: &Note) -> Result<String> {
+        let last = self.read_round(old)?;
+        self.take_back(old, &last)?;
         // The next round starts a new count, and the lead still has to see these.
         for words in last.interjections {
             self.store.event(&row, INTERJECTION, &words)?;
@@ -1549,14 +1767,88 @@ impl Flow {
 
     // ------------------------------------------------- an open Claude session
 
-    /// Block until this Claude session is handed work, then return its text.
-    pub fn next(&self, ticket: Option<&str>) -> Result<String> {
-        let session = self
-            .caller
+    fn claude_session(&self) -> Result<&str> {
+        self.caller
             .session
             .as_deref()
             .filter(|_| self.caller.client == Some(Client::Claude))
-            .context("`next` only works inside a Claude Code session")?;
+            .context("this only works inside a Claude Code session")
+    }
+
+    /// What the session that got a ticket still has to change about itself. The day
+    /// and number in its name depend on when the user sent the message, and the link
+    /// that opened it cannot carry a model.
+    pub fn begin(&self, id: &str) -> Result<String> {
+        let session = self.claude_session()?;
+        let _ticket = self.ticket_lock(id)?;
+        let mut row = self.live(id)?.row;
+        let is_me = |s: &Option<String>| s.as_deref() == Some(session);
+        if row.spec.to != Client::Claude || row.is_over() {
+            bail!("{id} is not out with a Claude session");
+        }
+        if is_me(&row.lead_session) || (row.session.is_some() && !is_me(&row.session)) {
+            bail!("{id} is for another session");
+        }
+        let mut all = self.claude.app_sessions();
+        let me = all.iter().position(|s| is_me(&s.cli_session_id));
+        let me = me.map(|at| all.swap_remove(at));
+
+        let mut said = String::new();
+        let mut steps = Vec::new();
+        // A session that was open before keeps the name it has.
+        if let Some(me) = me.as_ref().filter(|me| me.created_at >= row.round_at) {
+            all.retain(|s| s.origin_cwd == me.origin_cwd && s.scheduled_task_id.is_none());
+            let others: Vec<Listed> = all
+                .into_iter()
+                .map(|s| Listed {
+                    created_ms: s.created_at,
+                    name: s.title,
+                })
+                .collect();
+            if let Some(name) = self.name_of(&row, me.created_at, &others)? {
+                if name != me.title {
+                    steps.push(("set_session_title", "title", name.clone()));
+                }
+                row.session_name = Some(name);
+                self.store.save(&mut row)?;
+            }
+        } else if me.is_none() {
+            said.push_str("The Claude app does not list this session, so leave its name.\n");
+        }
+        let (model, effort) = me.map_or((None, None), |me| (me.model, me.effort));
+        let switches = row.spec.model.is_some() && row.spec.model != model;
+        if let Some(model) = row.spec.model.filter(|_| switches) {
+            steps.push(("set_session_model", "model", model));
+        }
+        // Another model may come with another effort.
+        if let Some(want) = row
+            .spec
+            .effort
+            .filter(|e| switches || effort.as_ref() != Some(e))
+        {
+            steps.push(("set_session_effort", "effort", want));
+        }
+        if steps.is_empty() {
+            return Ok(said + "Nothing to set. Go on with the ticket.");
+        }
+        said.push_str(
+            "Before the ticket, call these tools of the Claude app in this order, each with \
+             session_id \"self\". If they are deferred, load them first.\n",
+        );
+        for (tool, field, value) in steps {
+            let value = serde_json::Value::from(value);
+            let _ = writeln!(said, "- mcp__ccd_session_mgmt__{tool} with {field} {value}");
+        }
+        said.push_str(
+            "If the name cannot be set, go on and say so in your last message. If the model or \
+             effort cannot be set, stop as blocked and give the app's answer as the reason.",
+        );
+        Ok(said)
+    }
+
+    /// Block until this Claude session is handed work, then return its text.
+    pub fn next(&self, ticket: Option<&str>) -> Result<String> {
+        let session = self.claude_session()?;
         let waiter = self.store.wait_for_work(&self.project(), ticket, session)?;
         let got = self.wait_for_message(waiter, ticket);
         self.store.stop_waiting(waiter)?;
@@ -1676,7 +1968,7 @@ impl Flow {
             effort,
             writable: None,
         };
-        let session = self.codex.open_session(&settings)?;
+        let session = self.codex.open_session(&settings, None)?;
         let reference = uuid::Uuid::new_v4().simple().to_string();
         let text = format!(
             "Connection check from arcgentic (ref {reference}). Read and change nothing, run no \

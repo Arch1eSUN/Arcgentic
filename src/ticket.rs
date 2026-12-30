@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::Config;
-use crate::globs;
+use crate::{claude, globs};
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum, schemars::JsonSchema,
@@ -100,6 +100,8 @@ pub struct Spec {
     pub title: String,
     #[serde(default)]
     pub kind: Kind,
+    /// One of `TYPES`, for the names of sessions.
+    pub r#type: Option<String>,
     pub to: Client,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -114,6 +116,31 @@ pub struct Spec {
     pub reserves: BTreeMap<String, Block>,
     /// The ticket a `kind: review` ticket looks at.
     pub review_of: Option<String>,
+}
+
+pub const TYPES: [&str; 8] = ["FEA", "DES", "FIX", "OPT", "REL", "EXP", "DOC", "RES"];
+
+/// The model and effort the lead chooses for a session.
+#[derive(Debug, Default, clap::Args, Deserialize, schemars::JsonSchema)]
+pub struct Choice {
+    /// Use this model and write it into the ticket; `models` lists them
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Use this reasoning effort and write it into the ticket
+    #[arg(long)]
+    pub effort: Option<String>,
+}
+
+impl Spec {
+    /// `gpt-6.3-astra low`, or less where the ticket leaves it to the app.
+    pub fn runs_with(&self) -> String {
+        match (&self.model, &self.effort) {
+            (Some(model), Some(effort)) => format!("{model} {effort}"),
+            (Some(model), None) => model.clone(),
+            (None, Some(effort)) => format!("effort {effort}"),
+            (None, None) => String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -147,6 +174,22 @@ impl Ticket {
             body: body.to_string(),
             text: text.to_string(),
         })
+    }
+
+    /// The same ticket with this model and effort in its front matter.
+    pub fn with(&self, choice: &Choice) -> Result<Self> {
+        let mut text = self.text.clone();
+        for (field, value) in [("model", &choice.model), ("effort", &choice.effort)] {
+            if let Some(value) = value {
+                text = set_field(&text, field, value);
+            }
+        }
+        let new = Self::parse(&text)?;
+        let took = |want: &Option<String>, is: &Option<String>| want.is_none() || want == is;
+        if !took(&choice.model, &new.spec.model) || !took(&choice.effort, &new.spec.effort) {
+            bail!("could not write the model into the ticket; change its front matter yourself");
+        }
+        Ok(new)
     }
 
     pub fn section(&self, (en, zh): (&str, &str)) -> Option<&str> {
@@ -206,6 +249,19 @@ impl Ticket {
     }
 }
 
+/// Replace one line of the front matter, or add it at the end.
+fn set_field(text: &str, field: &str, value: &str) -> String {
+    let (front, rest) = text.split_at(text.find("\n---\n").unwrap_or(text.len()));
+    let key = format!("{field}:");
+    let line = format!("{key} {}", Value::from(value));
+    let mut lines: Vec<&str> = front.split('\n').collect();
+    match lines.iter().position(|l| l.starts_with(&key)) {
+        Some(at) => lines[at] = &line,
+        None => lines.push(&line),
+    }
+    lines.join("\n") + rest
+}
+
 pub fn valid_id(id: &str) -> bool {
     id.split_once('-').is_some_and(|(name, number)| {
         !name.is_empty()
@@ -240,10 +296,20 @@ pub fn problems(t: &Ticket, config: &Config, others: &[Other]) -> Vec<String> {
             ));
         }
     }
-    if s.to == Client::Codex {
-        for (field, value) in [("model", &s.model), ("effort", &s.effort)] {
-            if value.as_deref().is_none_or(str::is_empty) {
-                out.push(format!("`{field}` is required for a codex ticket"));
+    if let Some(kind) = s.r#type.as_deref().filter(|t| !TYPES.contains(t)) {
+        out.push(format!("type `{kind}` must be one of {}", TYPES.join(", ")));
+    }
+    match s.to {
+        Client::Codex => {
+            for (field, value) in [("model", &s.model), ("effort", &s.effort)] {
+                if value.as_deref().is_none_or(str::is_empty) {
+                    out.push(format!("`{field}` is required for a codex ticket"));
+                }
+            }
+        }
+        Client::Claude => {
+            if let Some(Err(e)) = s.effort.as_deref().map(claude::check_effort) {
+                out.push(e.to_string());
             }
         }
     }
@@ -373,6 +439,7 @@ pub struct Body {
 }
 
 /// A ticket to fill in. What the lead has to decide stays empty, so `check` asks for it.
+/// `typed`: the names of the user's sessions need the ticket's type.
 pub fn draft(
     id: &str,
     title: &str,
@@ -380,13 +447,10 @@ pub fn draft(
     base: &str,
     config: &Config,
     body: &Body,
+    typed: bool,
 ) -> String {
     let gates: Vec<&str> = config.gates.keys().map(String::as_str).collect();
-    let model = match to {
-        Client::Codex => "model:\neffort:\n",
-        // A new Claude session uses what is selected in the app.
-        Client::Claude => "",
-    };
+    let kind = if typed { "type:\n" } else { "" };
     let zh = config.lang == "zh";
     let texts = [
         &body.background,
@@ -401,7 +465,7 @@ pub fn draft(
         .map(|((en, name), text)| format!("\n## {}\n{text}", if zh { name } else { en }))
         .collect();
     format!(
-        "---\nid: {id}\ntitle: {}\nkind: build\nto: {}\n{model}base: {base}\npaths: []\n\
+        "---\nid: {id}\ntitle: {}\nkind: build\n{kind}to: {}\nmodel:\neffort:\nbase: {base}\npaths: []\n\
          depends_on: []\ngates: [{}]\nreserves: {{}}\n---\n{sections}",
         Value::from(title),
         to.as_str(),
@@ -530,6 +594,43 @@ nothing else
     }
 
     #[test]
+    fn a_claude_ticket_may_leave_the_model_to_the_app() {
+        let to = |effort: &'static str| {
+            let t = ticket(&[
+                ("to: codex\nmodel: gpt-6.3-astra", "to: claude"),
+                ("effort: medium\n", effort),
+            ]);
+            let mut c = config();
+            c.owners.clear();
+            problems(&t, &c, &[])
+        };
+        assert_eq!(to(""), Vec::<String>::new());
+        assert_eq!(to("model:\neffort:\n"), Vec::<String>::new());
+        assert_eq!(to("effort: xhigh\n"), Vec::<String>::new());
+        assert!(to("effort: ultra\n")[0].contains("xhigh, max"));
+    }
+
+    #[test]
+    fn a_chosen_model_changes_its_own_line_only() {
+        let choice = |model: &str| Choice {
+            model: Some(model.into()),
+            effort: None,
+        };
+        let t = ticket(&[]).with(&choice("gpt-6-sol")).unwrap();
+        assert_eq!(t.spec.model.as_deref(), Some("gpt-6-sol"));
+        let line = "model: gpt-6.3-astra";
+        assert_eq!(t.text, GOOD.replace(line, "model: \"gpt-6-sol\""));
+        // Without such a line, and with one in the text below.
+        let t = ticket(&[
+            ("model: gpt-6.3-astra\n", ""),
+            ("why", "x\n---\nmodel: here"),
+        ]);
+        let t = t.with(&choice("claude-opus-5-5[1m]")).unwrap();
+        assert_eq!(t.spec.model.as_deref(), Some("claude-opus-5-5[1m]"));
+        assert!(t.text.contains("\nmodel: here\n"), "{}", t.text);
+    }
+
+    #[test]
     fn a_gate_must_be_configured_and_present() {
         assert!(only_problem(&ticket(&[("[lint]", "[nope]")]), &[]).contains("nope"));
         assert!(only_problem(&ticket(&[("[lint]", "[]")]), &[]).contains("gate"));
@@ -642,10 +743,12 @@ nothing else
             "main",
             &c,
             &Body::default(),
+            true,
         );
         let t = Ticket::parse(&text).unwrap();
         assert_eq!(t.spec.title, "按月: \"导出\"");
         let missing = problems(&t, &c, &[]).join("\n");
+        assert!(text.contains("\ntype:\n"), "{text}");
         for want in ["背景", "验收", "`model`", "`effort`", "`paths`"] {
             assert!(missing.contains(want), "{want}: {missing}");
         }

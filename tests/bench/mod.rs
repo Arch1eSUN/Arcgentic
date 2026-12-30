@@ -42,14 +42,19 @@ impl Said {
     }
 }
 
-const DONE: &str =
-    "ID=$(printf '%s' \"$TITLE\" | cut -d' ' -f1); echo \"RESULT ticket=$ID status=done\"";
+const DONE: &str = "ID=$(printf '%s' \"$MESSAGE\" | sed -n 's/^Ticket \\([^,]*\\),.*/\\1/p'); \
+    echo \"RESULT ticket=$ID status=done\"";
 
 const CONFIG: &str = "
 [gates.test]
 run = 'echo run >> \"$GATE_LOG\"; test ! -f src/broken'
 lock = 'machine'
 ";
+
+pub fn now_ms() -> i64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.unwrap().as_millis() as i64
+}
 
 fn fake() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake_codex.py")
@@ -113,6 +118,50 @@ impl Bench {
             format!("{script}\n{DONE}\n"),
         )
         .unwrap();
+    }
+
+    /// The user's own settings, for all of their projects.
+    pub fn personal(&self, text: &str) {
+        std::fs::create_dir_all(self.home.join("data")).unwrap();
+        std::fs::write(self.home.join("data/config.toml"), text).unwrap();
+    }
+
+    /// A session as the Claude app keeps it, opened in this project just now unless
+    /// `change` says otherwise.
+    pub fn claude_session(&self, id: &str, change: Value) {
+        let mut session = json!({"sessionId": format!("local_{id}"), "cliSessionId": id,
+            "cwd": self.repo, "originCwd": self.repo, "createdAt": now_ms(),
+            "lastActivityAt": now_ms(), "title": "made up by the app", "model": "claude-small",
+            "effort": "medium", "isArchived": false, "alwaysAllowedReasons": {}});
+        for (key, value) in change.as_object().unwrap() {
+            session[key] = value.clone();
+        }
+        let folder = self.home.join("claude-app/account/organization");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(format!("local_{id}.json")), session.to_string()).unwrap();
+    }
+
+    /// The user pressed send, and the Claude session `worker` did the work.
+    pub fn claude_answers(&self, ticket: &str, model: &str, script: &str) {
+        let status = self.run(&["status", ticket]).ok();
+        let dir = status.lines().find_map(|l| l.strip_prefix("worktree: "));
+        let done = Command::new("/bin/sh")
+            .args(["-c", script])
+            .current_dir(dir.unwrap())
+            .status();
+        assert!(done.unwrap().success());
+        let links = self.links();
+        let reference = &links.rsplit("ref%20").next().unwrap()[..32];
+        let folder = self.home.join("claude/projects/-app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let records = [
+            json!({"type": "user", "message": {"content": format!("do (ref {reference})")}}),
+            json!({"type": "assistant", "timestamp": "2026-12-24T00:00:00.000Z", "message": {
+                "model": model, "stop_reason": "end_turn", "content": [{"type": "text",
+                "text": format!("RESULT ticket={ticket} status=done")}]}}),
+        ];
+        let records = records.map(|r| r.to_string()).join("\n");
+        std::fs::write(folder.join("worker.jsonl"), records).unwrap();
     }
 
     pub fn flag(&self, name: &str) {
@@ -183,6 +232,7 @@ impl Bench {
             .env("ARCGENTIC_LEAD_PAUSE", "1")
             .env("CODEX_HOME", self.home.join("codex"))
             .env("CLAUDE_CONFIG_DIR", self.home.join("claude"))
+            .env("ARCGENTIC_CLAUDE_APP", self.home.join("claude-app"))
             .env("GATE_LOG", self.home.join("gate.log"));
         if let Some((name, id)) = session {
             c.env(name, id);

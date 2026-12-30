@@ -124,13 +124,20 @@ arcgentic accept T-001
 arcgentic merge T-001
 ```
 
+**模型由你选。** 主控拆工单时会列出每张用什么模型、什么推理强度，你说一句话就能改，派给 Codex 和派给 Claude 都一样。
+做到一半发现比预想的难，也可以换更强的模型接着做。`arcgentic models` 会列出能选哪些。
+
+**会话名可以按你自己的规则来。** 如果你习惯给会话统一命名，比如日期、编号加类型，把规则写进一个小文件，
+工单开出的会话都会照着起名。写法见[设置步骤](https://github.com/Arch1eSUN/Arcgentic/blob/main/skills/lead/references/leading.md#setup-once-per-project)（英文）。
+
 [主控手册](https://github.com/Arch1eSUN/Arcgentic/blob/main/skills/lead/references/leading.md)（英文）完整走一遍一张工单，
 列出全部命令，以及出问题时怎么办。
 [工单和 arcgentic.toml](https://github.com/Arch1eSUN/Arcgentic/blob/main/skills/lead/references/tickets.md)（英文）说明这两种文件的写法。
 
 ## 哪些事还得你来
 
-- **新的 Claude 会话要你按一次发送。** Arcgentic 能预填，但不能替你发。同一张工单后面几轮会自动送到。
+- **新的 Claude 会话要你先选好模型，再按一次发送。** Arcgentic 能预填消息，但不能替你选，也不能替你发。
+  同一张工单后面几轮会自动送到。
 - **被你停掉的 Codex 会话要按 Resume，** 之后它才会接收新消息。
 - **拿主意。** 工单卡住、需要你做选择，或者要第三次退回时，主控会来问你。Codex 主控停下来等你时，
   Mac 会弹一条系统通知。
@@ -143,7 +150,7 @@ arcgentic merge T-001
 
 - **派给 Codex 的路线用到了 ChatGPT 应用里没有公开说明的接口，** 应用更新后可能失效。
   `arcgentic doctor --live` 会用一次很小的 Codex 调用检查整条路线。如果断了，`dispatch --by-hand` 会预填好会话，由你按发送。
-- **3.0 还很新。** 它是用自己的工单做出来的，之后又在另一个更大的项目里用过：Claude 派给 Codex、Codex 派给 Claude、
+- **3.x 还很新。** 它是用自己的工单做出来的，之后又在另一个更大的项目里用过：Claude 派给 Codex、Codex 派给 Claude、
   并行、审查、退回修改都跑过。但还没在很多别的项目里用过。
 - **干活的 Codex 会话只能写自己的工作目录和系统临时目录，** 但能读这台 Mac 上的其他文件。干活的 Claude 会话用的是你在应用里
   选的权限模式，Arcgentic 设置不了。

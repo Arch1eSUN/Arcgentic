@@ -127,6 +127,15 @@ arcgentic accept T-001
 arcgentic merge T-001
 ```
 
+**You choose the models.** The lead shows the model and effort of each ticket when it splits the
+work, and one sentence from you changes them, for Codex and for Claude. A ticket that turns out
+harder can go on with a stronger model. `arcgentic models` lists what there is.
+
+**Sessions can follow your own names.** If you name sessions by a rule, such as date, number and type,
+write it once into a small file and every session a ticket opens follows it. The
+[setup steps](https://github.com/Arch1eSUN/Arcgentic/blob/main/skills/lead/references/leading.md#setup-once-per-project)
+show how.
+
 [Leading with arcgentic](https://github.com/Arch1eSUN/Arcgentic/blob/main/skills/lead/references/leading.md)
 goes through a whole ticket, every command and what to do when something goes wrong.
 [Tickets and arcgentic.toml](https://github.com/Arch1eSUN/Arcgentic/blob/main/skills/lead/references/tickets.md)
@@ -134,8 +143,9 @@ describes both files.
 
 ## What still needs you
 
-- **Press send once for a new Claude session.** Arcgentic can fill it in but not send it. Later
-  rounds of the same ticket arrive by themselves.
+- **Press send once for a new Claude session,** and pick its model there first. Arcgentic can fill
+  in the message, but neither send it nor pick the model. Later rounds of the same ticket arrive by
+  themselves.
 - **Press Resume** in a Codex session you stopped, before it takes another message.
 - **Decide.** The lead asks you when a ticket is stuck, when a choice is yours, and before a third
   rejection. When a Codex lead has stopped and is waiting for you, you get a macOS notification.
@@ -150,7 +160,7 @@ finish in a few minutes belongs in the session you are in.
 - **The Codex route relies on parts of the ChatGPT app that OpenAI has not documented,** so an app
   update can break it. `arcgentic doctor --live` checks the whole route with one small Codex turn.
   If it is broken, `dispatch --by-hand` fills in the session and you press send.
-- **3.0 is young.** It was built with its own tickets and then used on a second, larger project: Claude
+- **3.x is young.** It was built with its own tickets and then used on a second, larger project: Claude
   leading Codex, Codex leading Claude, tickets in parallel, reviews and work sent back. It has not been
   through many other projects yet.
 - **A Codex worker can only write to its own worktree and temporary folders,** but it can read the
