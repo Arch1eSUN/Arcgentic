@@ -1,198 +1,52 @@
-# Arcgentic launch copy
+# Launch copy
 
-Repository: https://github.com/Arch1eSUN/Arcgentic
-PyPI: https://pypi.org/project/arcgentic/
+For Arcgentic 3.1. The post carries `assets/bridge.png`; the first reply carries the link.
+`assets/social-preview.jpg` is the preview image for the repository page.
 
-Assets:
-- GitHub/X/LinkedIn preview: `assets/social-preview.jpg`
-- Minimal X launch card: `assets/x-launch-minimal.jpg`
-- Xiaohongshu cover: `assets/xhs-cover.jpg`
+## X, English
 
-## One-line positioning
+Codex lives in the ChatGPT app. Claude lives in its own. If you use both, you end up carrying prompts and results between them by hand.
 
-Arcgentic adds mechanical plan/dev/self-audit/external-audit gates to AI coding agents, so agentic development stops drifting on memory and starts moving through verifiable round boundaries.
+Arcgentic is now a bridge between the two.
 
-## X post
+The session you plan in becomes the lead. It writes tickets and sends each one to a real Codex or Claude session that you can watch, type into or stop.
 
-Launching Arcgentic.
+When a ticket is done, the result goes back to the lead. Your tests run on the exact commit. The lead reads the diff, then merges it or sends it back.
 
-Mechanical gates for AI coding agents:
-plan, build, self-audit, external audit.
+Claude can lead Codex. Codex can lead Claude. You pick the model for every ticket.
 
-Claude Code / Codex / OpenClaw compatible.
-Python CLI on PyPI.
+Free, open source, macOS. No API key.
 
-pipx install arcgentic
+### First reply
 
 https://github.com/Arch1eSUN/Arcgentic
 
-## X thread
+pipx install arcgentic
 
-1/ I open-sourced Arcgentic: mechanical gates for AI coding agents.
+Two limits: you press send once for each new Claude session, and the Codex side uses parts of the ChatGPT app that OpenAI hasn't documented, so an app update can break it.
 
-It is the workflow discipline I extracted from 30+ Moirai development rounds and packaged as a Claude Code / Codex / OpenClaw plugin plus Python CLI.
+Feedback welcome. #Codex #ClaudeCode #OpenSource
+
+## X, Chinese
+
+同时用 Codex 和 Claude 的人应该都懂：两个 App 互相够不着，提示词和结果全靠自己来回搬。
+
+Arcgentic 现在给它们中间搭了座桥。
+
+你在哪个会话里定方案，哪个会话就当主控。它拆好工单，派给 Codex 或 Claude 的会话，每个会话你都看得见，随时能插话，也能叫停。
+
+做完了，结果会回到主控那里。测试跑在真正要合并的那个提交上，主控看过 diff 再合并，或者退回去重做。
+
+Claude 能派给 Codex，反过来也行。每张工单用什么模型，自己挑。
+
+免费开源，macOS，不用 API key。
+
+### First reply
 
 https://github.com/Arch1eSUN/Arcgentic
 
-2/ The problem: AI coding agents are powerful, but long sessions drift.
-
-They forget the plan, skip verification, claim tests passed without proof, or merge implementation details into audit language.
-
-Arcgentic turns those soft rules into hard gates.
-
-3/ The core loop:
-
-plan-round
-execute-round
-self-audit
-external audit
-track-refs
-codify-lesson
-
-Every role has a skill. Every transition has a state machine gate.
-
-4/ The CLI handles the mechanical layer:
-
-```bash
 pipx install arcgentic
-arcgentic audit-check docs/audits/R1.md --strict-extended
-arcgentic validate-handoff docs/plans/R1.md
-arcgentic cross-session-handoff read
-```
 
-5/ This is not a chatbot wrapper.
+先说两个限制：新的 Claude 会话要你自己按一次发送；派给 Codex 用到了 ChatGPT 应用里没有公开说明的接口，应用更新后可能会断。
 
-It is a workflow harness for people who want AI-assisted development to produce fixed evidence: handoffs, fact tables, audit verdicts, commit-chain proof, reference tracking, and lessons that become future rules.
-
-6/ Current package:
-
-- PyPI CLI
-- Claude Code plugin manifest
-- Codex plugin manifest
-- OpenClaw manifest
-- 10 skills
-- 9 agents
-- 323 pytest tests
-- mypy strict clean
-- ruff clean
-
-Repo: https://github.com/Arch1eSUN/Arcgentic
-
-## Xiaohongshu
-
-Title:
-
-别让 AI 写代码一路漂移：我把开发流程做成了可审计状态机
-
-Body:
-
-我开源了一个自己从 Moirai 项目里提炼出来的 AI coding workflow：Arcgentic。
-
-它不是“再套一层提示词”，而是把开发纪律变成机械 gate：
-
-1. plan-round：先写清楚 scope / refs / verification / stop condition
-2. execute-round：按 handoff 执行，开发后必须 self-audit
-3. audit-check：外审 verdict 必须有可机械验证的 fact table
-4. track-refs：引用来源要可追踪
-5. codify-lesson：同类问题反复出现，就沉淀成下一轮规则
-
-核心目标很简单：不要再靠“记得验证”“记得审计”“记得别乱改”这种人肉记忆。
-
-如果 gate 不过，状态机就不往前走。
-
-现在已经支持：
-
-- Claude Code plugin
-- Codex local plugin
-- OpenClaw git-source bundle manifest
-- PyPI CLI：`pipx install arcgentic`
-
-适合谁：
-
-- 经常用 Claude Code / Codex 做真实项目的人
-- 需要计划、开发、自审、外审分离的人
-- 不想接受“AI 说测试过了但没证据”的团队
-- 想把开发轮次沉淀成可复用流程的人
-
-GitHub 搜索：Arch1eSUN/Arcgentic
-
-Tags:
-
-#AI编程 #ClaudeCode #Codex #开源项目 #软件工程 #AI工具 #开发流程 #Agent
-
-## Hacker News / Reddit
-
-Title:
-
-Arcgentic: mechanical audit gates for AI coding agents
-
-Post:
-
-I built Arcgentic after running 30+ strict AI-assisted development rounds on another project.
-
-The core problem I wanted to solve: AI coding agents can follow discipline in one turn, but long-running projects drift. Plans get vague, test claims become unverifiable, audit documents mix implementation and review language, and lessons do not reliably feed into the next round.
-
-Arcgentic packages that workflow as a Claude Code / Codex / OpenClaw plugin plus a Python CLI:
-
-- plan/dev/self-audit/external-audit roles
-- state-machine round boundaries
-- handoff validation
-- audit fact-table checking
-- reference tracking
-- lesson codification
-
-Install:
-
-```bash
-pipx install arcgentic
-arcgentic --help
-```
-
-Repo: https://github.com/Arch1eSUN/Arcgentic
-
-It is now v1.0.0, with 323 pytest tests, mypy strict, ruff, and a PyPI release.
-
-## Marketplace listing
-
-Name:
-
-Arcgentic
-
-Short description:
-
-Mechanical plan/dev/self-audit/external-audit gates for AI coding agents.
-
-Long description:
-
-Arcgentic packages rigorous round-driven development as installable agent workflow discipline. It provides Claude Code, Codex, and OpenClaw-compatible skills and agents for planning, implementation, self-audit, external audit, reference tracking, and lesson codification. A Python CLI enforces the mechanical layer: handoff validation, audit fact-table checks, quality gates, cross-session handoffs, and source-rule validators.
-
-Install command:
-
-```bash
-pipx install arcgentic
-```
-
-Claude Code install:
-
-```text
-/plugin marketplace add Arch1eSUN/Arcgentic
-/plugin install arcgentic@arc-studio
-```
-
-OpenClaw git-source install:
-
-```bash
-openclaw plugins install git:github.com/Arch1eSUN/Arcgentic@main
-```
-
-Tags:
-
-ai-coding, claude-code, codex, openclaw, software-audit, developer-tools, workflow, state-machine
-
-## Submission status
-
-- GitHub repository metadata: updated.
-- OpenClaw manifest: added.
-- OpenClaw git-source install path: documented.
-- GitHub social preview: asset generated, manual upload required in GitHub Settings because GitHub does not expose a supported CLI upload path.
-- X / Xiaohongshu: copy and image assets prepared; publishing requires authenticated browser sessions.
+欢迎提意见。 #Codex #ClaudeCode #开源

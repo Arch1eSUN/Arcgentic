@@ -29,7 +29,22 @@ You and the lead agree on a plan
 -> accepted tickets are merged one at a time, and the gates run again if the base moved
 ```
 
-A Claude session can lead, and so can a Codex session. Either can send tickets to both.
+## A bridge between two apps
+
+Codex sessions live in the ChatGPT app and Claude sessions in the Claude app, and neither app can
+reach the other. Arcgentic carries tickets, answers and results between them. A Claude session can
+lead, and so can a Codex session. Either can send tickets to both.
+
+![A Claude session and a Codex session on either side of a bridge: tickets go one way, results come back](https://raw.githubusercontent.com/Arch1eSUN/Arcgentic/main/assets/bridge.png)
+
+| What crosses the bridge | When it goes to Codex | When it goes to Claude |
+| --- | --- | --- |
+| A new ticket | A session opens and starts by itself | The message is filled in and you press send once |
+| A rejection or an answer | The worker goes on with everything it already knows | The same |
+| The result, back to the lead | It arrives in the lead's session as a message | The lead's waiting command ends, which wakes it up |
+
+Nothing is copied by hand, and there is no server or API key in between. Arcgentic uses the links and
+the local interface the two apps already have, and reads the session records they keep on your Mac.
 
 ## What it holds on to
 
@@ -179,12 +194,6 @@ It turns the round into a ticket draft and its check into a gate, says what it c
 and leaves your 2.x files as they are. The old commands print what replaced them. The
 [release notes](https://github.com/Arch1eSUN/Arcgentic/blob/main/docs/releases/v3.0.0.md) have
 the full list.
-
-## Where it came from
-
-Arcgentic started as the working discipline behind Moirai, an
-agent project that took more than 30 strict development rounds. 3.0 keeps what held up in daily work
-since then: written tickets, evidence instead of claims, and one place that decides.
 
 ## Feedback
 
